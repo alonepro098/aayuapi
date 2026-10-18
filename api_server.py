@@ -81,14 +81,18 @@ def upload_and_cache_telegram(file_path: str, video_id: str, title: str, duratio
             return
         
         print(f"[CACHE] Uploading {video_id} ({title}) to dump channel {config.AUDIO_DUMP_CHANNEL}...")
+        import html
+        safe_title = html.escape(str(title or "AayuBots Track")[:60])
         with open(file_path, "rb") as audio_file:
             msg = tg_bot.send_audio(
                 chat_id=config.AUDIO_DUMP_CHANNEL,
                 audio=audio_file,
-                title=title or "AayuBots Track",
+                title=str(title or "AayuBots Track")[:60],
                 performer="AayuBots Engine",
                 duration=duration,
-                caption=f"🎵 <b>{title}</b>\n🆔 <code>{video_id}</code>\n⚡ Cached by AayuBots"
+                caption=f"🎵 <b>{safe_title}</b>\n🆔 <code>{video_id}</code>\n⚡ Cached by AayuBots",
+                parse_mode="HTML",
+                timeout=180
             )
             
         if msg and msg.audio:
@@ -177,20 +181,54 @@ async def download_media(
             except Exception as e:
                 print(f"[CACHE MISS/ERROR] Failed to fetch Telegram file: {e}")
 
-    # 2. EXTRACT STREAM (YOUTUBE / YT-DLP)
-    stream_info = extractor.extract_stream(url, media_type=media_type)
-    if not stream_info or not stream_info.get("stream_url"):
+    # 2. CHECK JIOSAAVN 320KBPS CDN (SUPER SPEED & ZERO YT THROTTLING)
+    stream_url = None
+    headers = {}
+    title = ""
+    duration = 0
+
+    if media_type == "audio":
+        stream_info = extractor.extract_stream(url, media_type=media_type)
+        if stream_info:
+            raw_title = stream_info.get("title", "")
+            title = raw_title
+            duration = stream_info.get("duration", 0)
+            
+            # Clean title to search on JioSaavn
+            import re
+            clean_title = re.sub(r'\(.*?\)|\[.*?\]', '', raw_title)
+            clean_title = clean_title.split('|')[0].strip()
+            if len(clean_title) >= 3:
+                try:
+                    saavn_track = saavn.get_saavn_stream(clean_title)
+                    if saavn_track and saavn_track.get("stream_url"):
+                        print(f"[ACCELERATOR] Matched '{clean_title}' on JioSaavn! Using 320kbps CDN stream.")
+                        stream_url = saavn_track["stream_url"]
+                        headers = {"User-Agent": "Mozilla/5.0"}
+                        title = saavn_track.get("title", title)
+                        duration = saavn_track.get("duration", duration) or duration
+                except Exception as e:
+                    print(f"[ACCELERATOR] Saavn search skipped: {e}")
+
+        if not stream_url and stream_info and stream_info.get("stream_url"):
+            stream_url = stream_info["stream_url"]
+            headers = stream_info.get("http_headers", {})
+    else:
+        stream_info = extractor.extract_stream(url, media_type=media_type)
+        if stream_info:
+            stream_url = stream_info.get("stream_url")
+            headers = stream_info.get("http_headers", {})
+            title = stream_info.get("title", "")
+            duration = stream_info.get("duration", 0)
+
+    if not stream_url:
         raise HTTPException(
             status_code=404,
             detail={"status": False, "message": f"Could not extract stream for '{url}'"}
         )
 
-    stream_url = stream_info["stream_url"]
-    headers = stream_info.get("http_headers", {})
     mime_type = "audio/mpeg" if media_type == "audio" else "video/mp4"
-    filename = f"{stream_info.get('id', 'media')}.{'mp3' if media_type == 'audio' else 'mp4'}"
-    title = stream_info.get("title", "")
-    duration = stream_info.get("duration", 0)
+    filename = f"{video_id}.{'mp3' if media_type == 'audio' else 'mp4'}"
 
     # Temporary directory for caching download in background
     os.makedirs("temp_cache", exist_ok=True)
@@ -207,10 +245,18 @@ async def download_media(
                             save_file.write(chunk)
                         yield chunk
         finally:
-            if save_file:
+            if save_file and not save_file.closed:
                 save_file.close()
-                # Schedule background upload to Telegram Dump Channel
-                background_tasks.add_task(upload_and_cache_telegram, temp_file, video_id, title, duration)
+            if os.path.exists(temp_file) and os.path.getsize(temp_file) > 10000:
+                print(f"[CACHE TRIGGER] {video_id} ({os.path.getsize(temp_file)} bytes). Launching Telegram upload thread...")
+                import threading
+                threading.Thread(
+                    target=upload_and_cache_telegram,
+                    args=(temp_file, video_id, title, duration),
+                    daemon=True
+                ).start()
+            else:
+                print(f"[CACHE TRIGGER FAILED] {temp_file} was not saved or is too small.")
 
     return StreamingResponse(
         stream_generator(),
