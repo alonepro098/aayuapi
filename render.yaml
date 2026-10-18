@@ -1,0 +1,17 @@
+services:
+  - type: web
+    name: aayuapi
+    runtime: docker
+    plan: free
+    region: singapore
+    envVars:
+      - key: PORT
+        value: 8080
+      - key: MONGO_URI
+        value: mongodb+srv://ayushop:ayushop210@cluster0.gklnc.mongodb.net/?retryWrites=true&w=majority
+      - key: BOT_TOKEN
+        value: 8773109156:AAEGjbbG8Li_pJS5lpfkCnytAJG3sBC5LLE
+      - key: FORCE_JOIN
+        value: "@ROZENTOOLS"
+      - key: AUDIO_DUMP
+        value: "@MYYYYMUSIIICCDATAAAAA"
