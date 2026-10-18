@@ -1,0 +1,167 @@
+import time
+import yt_dlp
+from typing import Dict, Any, List, Optional
+
+# In-memory cache for ultra-fast repeated queries
+# Structure: {query_hash: {"data": result, "expires_at": timestamp}}
+CACHE: Dict[str, Dict[str, Any]] = {}
+CACHE_TTL = 3600  # 1 hour cache
+
+def get_cached(key: str) -> Optional[Any]:
+    now = time.time()
+    if key in CACHE:
+        item = CACHE[key]
+        if item["expires_at"] > now:
+            return item["data"]
+        else:
+            del CACHE[key]
+    return None
+
+def set_cached(key: str, data: Any, ttl: int = CACHE_TTL):
+    CACHE[key] = {
+        "data": data,
+        "expires_at": time.time() + ttl
+    }
+
+# Ultra-fast yt-dlp configurations
+FAST_SEARCH_OPTS = {
+    "extract_flat": True,
+    "quiet": True,
+    "no_warnings": True,
+    "noplaylist": True,
+    "skip_download": True,
+}
+
+AUDIO_EXTRACT_OPTS = {
+    "format": "bestaudio/best",
+    "quiet": True,
+    "no_warnings": True,
+    "noplaylist": True,
+    "skip_download": True,
+    "youtube_include_dash_manifest": False,
+    "youtube_include_hls_manifest": False,
+    "no_check_certificates": True,
+    "extractor_args": {"youtube": {"player_client": ["android"]}},
+}
+
+VIDEO_EXTRACT_OPTS = {
+    "format": "best[ext=mp4]/best",
+    "quiet": True,
+    "no_warnings": True,
+    "noplaylist": True,
+    "skip_download": True,
+    "youtube_include_dash_manifest": False,
+    "youtube_include_hls_manifest": False,
+    "no_check_certificates": True,
+    "extractor_args": {"youtube": {"player_client": ["android"]}},
+}
+
+def search_tracks(query: str, limit: int = 5) -> List[Dict[str, Any]]:
+    """Fast search for songs on YouTube."""
+    cache_key = f"search:{query}:{limit}"
+    cached = get_cached(cache_key)
+    if cached:
+        return cached
+
+    search_query = f"ytsearch{limit}:{query}" if not query.startswith("http") else query
+    results = []
+
+    try:
+        with yt_dlp.YoutubeDL(FAST_SEARCH_OPTS) as ydl:
+            data = ydl.extract_info(search_query, download=False)
+            entries = data.get("entries", [data]) if "entries" in data else [data]
+            
+            for item in entries:
+                if not item:
+                    continue
+                video_id = item.get("id")
+                results.append({
+                    "id": video_id,
+                    "title": item.get("title"),
+                    "duration": item.get("duration"),
+                    "duration_formatted": format_duration(item.get("duration")),
+                    "uploader": item.get("uploader") or item.get("channel"),
+                    "url": f"https://www.youtube.com/watch?v={video_id}" if video_id else item.get("url"),
+                    "thumbnail": f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg" if video_id else None
+                })
+        
+        set_cached(cache_key, results, ttl=1800)
+        return results
+    except Exception as e:
+        print(f"Error in search_tracks: {e}")
+        return []
+
+def extract_stream(query_or_url: str, media_type: str = "audio") -> Optional[Dict[str, Any]]:
+    """Extracts direct audio or video stream URL for Telegram Voice Chat & Download."""
+    clean_query = query_or_url.strip()
+    cache_key = f"stream:{media_type}:{clean_query}"
+    cached = get_cached(cache_key)
+    if cached:
+        return cached
+
+    # Detect if query is a direct video ID (11 chars) or URL to skip costly searching
+    if clean_query.startswith("http"):
+        target = clean_query
+    elif len(clean_query) == 11 and not " " in clean_query:
+        target = f"https://www.youtube.com/watch?v={clean_query}"
+    else:
+        target = f"ytsearch1:{clean_query}"
+    opts = VIDEO_EXTRACT_OPTS if media_type == "video" else AUDIO_EXTRACT_OPTS
+
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(target, download=False)
+            
+            # If multiple entries (search)
+            if "entries" in info and info["entries"]:
+                entry = info["entries"][0]
+            else:
+                entry = info
+
+            if not entry:
+                return None
+
+            video_id = entry.get("id")
+            stream_url = entry.get("url")
+
+            # Fallback if stream URL is nested in formats
+            if not stream_url and "formats" in entry:
+                if media_type == "audio":
+                    formats = [f for f in entry["formats"] if f.get("acodec") != "none" and f.get("vcodec") == "none"]
+                    if formats:
+                        formats.sort(key=lambda x: x.get("abr", 0) or 0, reverse=True)
+                        stream_url = formats[0].get("url")
+                else:
+                    formats = [f for f in entry["formats"] if f.get("vcodec") != "none"]
+                    if formats:
+                        stream_url = formats[-1].get("url")
+
+            result = {
+                "id": video_id,
+                "title": entry.get("title"),
+                "duration": entry.get("duration"),
+                "duration_formatted": format_duration(entry.get("duration")),
+                "uploader": entry.get("uploader"),
+                "thumbnail": entry.get("thumbnail") or (f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg" if video_id else None),
+                "webpage_url": entry.get("webpage_url") or f"https://www.youtube.com/watch?v={video_id}",
+                "stream_url": stream_url,
+                "http_headers": entry.get("http_headers", {}),
+                "format": entry.get("format"),
+                "ext": entry.get("ext", "mp3" if media_type == "audio" else "mp4")
+            }
+
+            # Cache the extracted stream for 30 minutes
+            set_cached(cache_key, result, ttl=1800)
+            return result
+    except Exception as e:
+        print(f"Error extracting stream ({media_type}): {e}")
+        return None
+
+def format_duration(seconds: Optional[int]) -> str:
+    if not seconds:
+        return "Live / Unknown"
+    m, s = divmod(seconds, 60)
+    h, m = divmod(m, 60)
+    if h > 0:
+        return f"{h:02d}:{m:02d}:{s:02d}"
+    return f"{m:02d}:{s:02d}"
