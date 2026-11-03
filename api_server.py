@@ -187,7 +187,18 @@ async def download_media(
     title = ""
     duration = 0
 
-    if media_type == "audio":
+    # 2A. Direct Saavn Request (saavn_ prefix)
+    if media_type == "audio" and (url.startswith("saavn_") or video_id.startswith("saavn_")):
+        saavn_sid = video_id.replace("saavn_", "").strip()
+        saavn_track = saavn.get_saavn_stream(saavn_sid)
+        if saavn_track and saavn_track.get("stream_url"):
+            print(f"[DIRECT SAAVN] Serving high-speed CDN stream for {saavn_sid}: {saavn_track.get('title')}")
+            stream_url = saavn_track["stream_url"]
+            headers = {"User-Agent": "Mozilla/5.0"}
+            title = saavn_track.get("title", "")
+            duration = saavn_track.get("duration", 0)
+
+    if not stream_url and media_type == "audio":
         stream_info = extractor.extract_stream(url, media_type=media_type)
         if stream_info:
             raw_title = stream_info.get("title", "")
@@ -202,11 +213,17 @@ async def download_media(
                 try:
                     saavn_track = saavn.get_saavn_stream(clean_title)
                     if saavn_track and saavn_track.get("stream_url"):
-                        print(f"[ACCELERATOR] Matched '{clean_title}' on JioSaavn! Using 320kbps CDN stream.")
-                        stream_url = saavn_track["stream_url"]
-                        headers = {"User-Agent": "Mozilla/5.0"}
-                        title = saavn_track.get("title", title)
-                        duration = saavn_track.get("duration", duration) or duration
+                        saavn_title_lower = saavn_track.get("title", "").lower()
+                        clean_lower = clean_title.lower()
+                        words = [w for w in clean_lower.split() if len(w) > 2]
+                        if any(w in saavn_title_lower for w in words):
+                            print(f"[ACCELERATOR] Verified match '{clean_title}' <-> '{saavn_track.get('title')}' on JioSaavn! Using 320kbps CDN.")
+                            stream_url = saavn_track["stream_url"]
+                            headers = {"User-Agent": "Mozilla/5.0"}
+                            title = saavn_track.get("title", title)
+                            duration = saavn_track.get("duration", duration) or duration
+                        else:
+                            print(f"[ACCELERATOR] Title mismatch between YouTube ('{clean_title}') and Saavn ('{saavn_track.get('title')}'). Retaining authentic YouTube audio.")
                 except Exception as e:
                     print(f"[ACCELERATOR] Saavn search skipped: {e}")
 
