@@ -416,18 +416,29 @@ def platform_stats():
     }
 
 
+
 @app.get("/debug")
-def debug_ytdlp(url: str = "izdeBydQFFA"):
+def debug_ytdlp(url: str = "izdeBydQFFA", client: str = "default"):
     import yt_dlp, traceback
-    opts = {
-        "format": "18/bestaudio/best",
-        "quiet": False,
-        "extractor_args": {"youtube": {"player_client": ["android", "ios"]}},
-    }
-    try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(f"https://www.youtube.com/watch?v={url}", download=False)
-            formats = [{"id": f.get("format_id"), "acodec": f.get("acodec"), "has_url": bool(f.get("url"))} for f in info.get("formats", [])]
-            return {"status": True, "title": info.get("title"), "formats": formats}
-    except Exception as e:
-        return {"status": False, "error": str(e), "traceback": traceback.format_exc()}
+    res = {"yt_dlp_version": getattr(yt_dlp, "__version__", getattr(yt_dlp.version, "__version__", "unknown"))}
+    
+    clients_to_test = [client] if client != "default" else ["android", "web", "mweb", "ios", "tv_embedded", "all"]
+    results = {}
+    for cl in clients_to_test:
+        opts = {
+            "format": "18/bestaudio/best",
+            "quiet": True,
+            "no_warnings": True,
+            "skip_download": True,
+        }
+        if cl != "all":
+            opts["extractor_args"] = {"youtube": {"player_client": [cl]}}
+        try:
+            with yt_dlp.YoutubeDL(opts) as ydl:
+                info = ydl.extract_info(f"https://www.youtube.com/watch?v={url}", download=False)
+                formats = [f.get("format_id") for f in info.get("formats", []) if f.get("url")]
+                results[cl] = {"status": True, "formats_with_url": len(formats), "f18": "18" in formats}
+        except Exception as e:
+            results[cl] = {"status": False, "error": str(e).splitlines()[-1]}
+    res["clients"] = results
+    return res
