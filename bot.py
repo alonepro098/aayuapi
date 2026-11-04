@@ -4,8 +4,11 @@ import config
 import database
 import datetime
 import html
+import os
 
 bot = telebot.TeleBot(config.BOT_TOKEN)
+
+START_IMG = getattr(config, "START_IMG_URL", "https://i.ibb.co/NnfW2VRQ/file-3734.jpg")
 
 def safe_send(chat_id: int, text: str, reply_markup=None):
     """Safely sends HTML message with automatic plain-text fallback."""
@@ -17,14 +20,20 @@ def safe_send(chat_id: int, text: str, reply_markup=None):
             .replace("<i>", "").replace("</i>", "")
             .replace("<code>", "`").replace("</code>", "`")
             .replace("<pre>", "```\n").replace("</pre>", "\n```")
+            .replace("<blockquote>", "").replace("</blockquote>", "")
         )
         return bot.send_message(chat_id, clean, reply_markup=reply_markup)
 
+def safe_send_photo(chat_id: int, photo: str, caption: str, reply_markup=None):
+    """Sends photo with styled HTML caption, falling back to text if photo fails."""
+    try:
+        return bot.send_photo(chat_id, photo, caption=caption, parse_mode="HTML", reply_markup=reply_markup)
+    except Exception:
+        return safe_send(chat_id, caption, reply_markup=reply_markup)
+
 def check_force_join(user_id: int) -> bool:
     """Verifies whether the user is subscribed to the mandatory Telegram channel."""
-    # List of candidate channels in priority order
     channels = [config.FORCE_JOIN_CHANNEL, "@frozentools"]
-    
     for ch in channels:
         if not ch:
             continue
@@ -37,43 +46,48 @@ def check_force_join(user_id: int) -> bool:
         except Exception as e:
             err = str(e).lower()
             if "member list is inaccessible" in err:
-                # Bot needs administrator status in the channel to inspect members
-                print(f"[F-SUB NOTICE] Promote @testaayu113bot to Admin in {ch} to enforce strict F-Sub.")
                 return True
             if "chat not found" in err:
                 continue
+            return True
     return True
 
 def get_fsub_keyboard():
     channel = config.FORCE_JOIN_CHANNEL or "@frozentools"
     clean = channel.replace("@", "")
     keyboard = types.InlineKeyboardMarkup(row_width=1)
-    b1 = types.InlineKeyboardButton("📢 Join Channel", url=f"https://t.me/{clean}")
-    b2 = types.InlineKeyboardButton("🔄 Verify & Proceed", callback_data="cb_verify_fsub")
+    b1 = types.InlineKeyboardButton("📢 ᴊᴏɪɴ ᴜᴘᴅᴀᴛᴇs ᴄʜᴀɴɴᴇʟ", url=f"https://t.me/{clean}")
+    b2 = types.InlineKeyboardButton("⚡ ᴠᴇʀɪғʏ & ᴘʀᴏᴄᴇᴇᴅ", callback_data="cb_verify_fsub")
     keyboard.add(b1, b2)
     return keyboard
 
 def send_fsub_warning(chat_id: int):
     ch = config.FORCE_JOIN_CHANNEL or "@frozentools"
     text = (
-        f"⚠️ <b>Access Restricted! Channel Join Required</b>\n\n"
-        f"AayuBots Music API use karne ya API Key pane ke liye aapko hamara official updates channel join karna compulsory hai.\n\n"
-        f"📢 <b>Channel:</b> {ch}\n\n"
-        f"👉 Pehle niche diye button se channel join karein, fir <b>Verify &amp; Proceed</b> dabayein!"
+        f"<blockquote>⛔ <b>ᴀᴄᴄᴇss ʀᴇsᴛʀɪᴄᴛᴇᴅ • ᴊᴏɪɴ ʀᴇǫᴜɪʀᴇᴅ</b></blockquote>\n\n"
+        f"<b>ʜᴇʏ ᴜsᴇʀ,</b>\n\n"
+        f"ᴀᴀʏᴜʙᴏᴛs ᴍᴜsɪᴄ ᴇɴɢɪɴᴇ ᴜsᴇ ᴋᴀʀɴᴇ ʏᴀ <b>ᴀᴘɪ ᴋᴇʏ</b> ɢᴇɴᴇʀᴀᴛᴇ ᴋᴀʀɴᴇ ᴋᴇ ʟɪʏᴇ "
+        f"ᴏғғɪᴄɪᴀʟ ᴜᴘᴅᴀᴛᴇs ᴄʜᴀɴɴᴇʟ ᴊᴏɪɴ ᴋᴀʀɴᴀ ᴄᴏᴍᴘᴜʟsᴏʀʏ ʜᴀɪ.\n\n"
+        f"» <b>ᴄʜᴀɴɴᴇʟ:</b> {ch}\n\n"
+        f"<blockquote>ᴘᴇʜʟᴇ ɴɪᴄʜᴇ ᴅɪʏᴇ ʙᴜᴛᴛᴏɴ sᴇ ᴄʜᴀɴɴᴇʟ ᴊᴏɪɴ ᴋᴀʀᴇɪɴ, ғɪʀ <b>ᴠᴇʀɪғʏ &amp; ᴘʀᴏᴄᴇᴇᴅ</b> ᴅᴀʙᴀʏᴇɪɴ!</blockquote>"
     )
     safe_send(chat_id, text, reply_markup=get_fsub_keyboard())
 
 def get_main_keyboard():
+    channel = config.FORCE_JOIN_CHANNEL or "@frozentools"
+    clean = channel.replace("@", "")
     keyboard = types.InlineKeyboardMarkup(row_width=2)
-    b1 = types.InlineKeyboardButton("🔑 Get API Key", callback_data="cb_getkey")
-    b2 = types.InlineKeyboardButton("📊 My Key & Stats", callback_data="cb_mykey")
-    b3 = types.InlineKeyboardButton("🔄 Regenerate Key", callback_data="cb_regen")
-    b4 = types.InlineKeyboardButton("🌐 API Docs & Guide", callback_data="cb_docs")
-    b5 = types.InlineKeyboardButton("📈 Platform Stats", callback_data="cb_stats")
-    b6 = types.InlineKeyboardButton("🆘 Support", url="https://t.me/frozentools")
+    b1 = types.InlineKeyboardButton("🔑 ɢᴇᴛ ᴀᴘɪ ᴋᴇʏ", callback_data="cb_getkey")
+    b2 = types.InlineKeyboardButton("📋 ᴍʏ ᴋᴇʏ & sᴛᴀᴛs", callback_data="cb_mykey")
+    b3 = types.InlineKeyboardButton("🔄 ʀᴇɢᴇɴᴇʀᴀᴛᴇ", callback_data="cb_regen")
+    b4 = types.InlineKeyboardButton("📖 ᴀᴘɪ ᴅᴏᴄs", callback_data="cb_docs")
+    b5 = types.InlineKeyboardButton("📊 sʏsᴛᴇᴍ sᴛᴀᴛs", callback_data="cb_stats")
+    b6 = types.InlineKeyboardButton("💬 sᴜᴘᴘᴏʀᴛ", url="https://t.me/frozentools")
+    b7 = types.InlineKeyboardButton("📢 ᴏғғɪᴄɪᴀʟ ᴄʜᴀɴɴᴇʟ", url=f"https://t.me/{clean}")
     keyboard.add(b1, b2)
     keyboard.add(b3, b4)
     keyboard.add(b5, b6)
+    keyboard.add(b7)
     return keyboard
 
 @bot.message_handler(commands=["start"])
@@ -81,24 +95,27 @@ def handle_start(message: types.Message):
     user = message.from_user
     name = html.escape(user.first_name or "User")
     database.register_user(user.id, user.username, user.first_name)
-    
-    # Check Force Join
+
     if not check_force_join(user.id):
         send_fsub_warning(message.chat.id)
         return
-    
+
     welcome_text = (
-        f"👋 <b>Namaste {name}!</b>\n\n"
-        f"⚡ <b>Welcome to AayuBots High-Speed Music Engine!</b>\n\n"
-        f"Ye bot Telegram Music Bots (jaise <i>ShrutiMusic, Yukki, AnonX</i>) ke liye "
-        f"high-speed YouTube, JioSaavn &amp; Telegram Cache stream keys provide karta hai.\n\n"
-        f"🔥 <b>Key Features:</b>\n"
-        f"• <b>Telegram Audio Cache:</b> Permanent instant playback (&lt; 0.5s)\n"
-        f"• <b>JioSaavn 320kbps:</b> Direct CDN audio (No YT 403 blocks)\n"
-        f"• <b>Anti-DDoS Protection:</b> Smart Rate Limiting\n\n"
-        f"Niche diye buttons se apni <b>API Key</b> generate karein 👇"
+        f"<blockquote>⚡ <b>ᴀᴀʏᴜʙᴏᴛs • ᴜʟᴛʀᴀ ᴍᴜsɪᴄ sᴛʀᴇᴀᴍɪɴɢ ᴀᴘɪ</b></blockquote>\n\n"
+        f"👋 <b>ʜᴇʏ {name}</b>,\n\n"
+        f"<blockquote>✦ <b>ᴡᴇʟᴄᴏᴍᴇ ᴛᴏ ᴀᴀʏᴜʙᴏᴛs ʜɪɢʜ-sᴘᴇᴇᴅ ᴍᴜsɪᴄ ᴇɴɢɪɴᴇ!</b>\n\n"
+        f"⊚ <b>ᴘᴏᴡᴇʀᴇᴅ ʙʏ:</b> ʏᴛ-ᴅʟᴘ ᴀɴᴅʀᴏɪᴅ &amp; ᴊɪᴏsᴀᴀᴠɴ 𝟹𝟸𝟶ᴋʙᴘs\n"
+        f"⊚ <b>ʟᴀᴛᴇɴᴄʏ:</b> &lt; 𝟶.𝟸s ɪɴsᴛᴀɴᴛ sᴛʀᴇᴀᴍ ʀᴇsᴘᴏɴsᴇ\n"
+        f"⊚ <b>ʙᴜғғᴇʀɪɴɢ:</b> ᴢᴇʀᴏ ʟᴀɢ • ɴᴏ ɪᴘ ʙʟᴏᴄᴋs\n"
+        f"⊚ <b>ᴄᴏᴠᴇʀᴀɢᴇ:</b> 𝟷𝟶𝟶% ᴀʟʟ sᴏɴɢs &amp; ᴘᴀᴋɪsᴛᴀɴɪ ᴏsᴛs</blockquote>\n\n"
+        f"<b>🚀 ᴋᴇʏ ғᴇᴀᴛᴜʀᴇs :</b>\n"
+        f"» <b>ᴛᴇʟᴇɢʀᴀᴍ ᴀᴜᴅɪᴏ ᴄᴀᴄʜᴇ :</b> ᴘᴇʀᴍᴀɴᴇɴᴛ ɪɴsᴛᴀɴᴛ ᴘʟᴀʏʙᴀᴄᴋ\n"
+        f"» <b>ᴊɪᴏsᴀᴀᴠɴ 𝟹𝟸𝟶ᴋʙᴘs ᴄᴅɴ :</b> ᴄʀʏsᴛᴀʟ ᴄʟᴇᴀʀ ʜᴅ sᴏᴜɴᴅ\n"
+        f"» <b>ɢᴇᴏ-ʙʟᴏᴄᴋ ʙʏᴘᴀss :</b> ᴀᴜᴛᴏ-sᴋɪᴘ ʙʟᴏᴄᴋᴇᴅ ᴠɪᴅᴇᴏs\n"
+        f"» <b>ᴀɴᴛɪ-ᴅᴅᴏs ᴘʀᴏᴛᴇᴄᴛɪᴏɴ :</b> sᴍᴀʀᴛ ʀᴀᴛᴇ ʟɪᴍɪᴛɪɴɢ\n\n"
+        f"<blockquote>💡 <i>ɴɪᴄʜᴇ ᴅɪʏᴇ ɢᴀʏᴇ ʙᴜᴛᴛᴏɴs sᴇ ᴀᴘɴɪ <b>ᴀᴘɪ ᴋᴇʏ</b> ɢᴇɴᴇʀᴀᴛᴇ ᴋᴀʀᴇɪɴ!</i></blockquote>"
     )
-    safe_send(message.chat.id, welcome_text, reply_markup=get_main_keyboard())
+    safe_send_photo(message.chat.id, START_IMG, welcome_text, reply_markup=get_main_keyboard())
 
 @bot.message_handler(commands=["getkey"])
 def cmd_getkey(message: types.Message):
@@ -140,136 +157,166 @@ def handle_callbacks(call: types.CallbackQuery):
     if call.data == "cb_verify_fsub":
         if check_force_join(user.id):
             try:
-                bot.answer_callback_query(call.id, "✅ Verification Successful! Welcome.", show_alert=False)
+                bot.answer_callback_query(call.id, "✅ ᴠᴇʀɪғɪᴄᴀᴛɪᴏɴ sᴜᴄᴄᴇssғᴜʟ! ᴡᴇʟᴄᴏᴍᴇ.", show_alert=False)
             except Exception: pass
             generate_key_flow(chat_id, user)
         else:
             try:
-                bot.answer_callback_query(call.id, "❌ Aapne abhi tak channel join nahi kiya! Pehle join karein.", show_alert=True)
+                bot.answer_callback_query(call.id, "❌ ᴀᴀᴘɴᴇ ᴀʙʜɪ ᴛᴀᴋ ᴄʜᴀɴɴᴇʟ ᴊᴏɪɴ ɴᴀʜɪ ᴋɪʏᴀ! ᴘᴇʜʟᴇ ᴊᴏɪɴ ᴋᴀʀᴇɪɴ.", show_alert=True)
             except Exception: pass
         return
 
-    # Check F-Sub for key operations
     if call.data in ["cb_getkey", "cb_regen"] and not check_force_join(user.id):
         try:
-            bot.answer_callback_query(call.id, "⚠️ Pehle channel join karein!", show_alert=True)
+            bot.answer_callback_query(call.id, "⚠️ ᴘᴇʜʟᴇ ᴄʜᴀɴɴᴇʟ ᴊᴏɪɴ ᴋᴀʀᴇɪɴ!", show_alert=True)
         except Exception: pass
         send_fsub_warning(chat_id)
         return
 
     if call.data == "cb_getkey":
+        try: bot.answer_callback_query(call.id)
+        except Exception: pass
         generate_key_flow(chat_id, user)
-    elif call.data == "cb_mykey":
-        mykey_flow(chat_id, user)
-    elif call.data == "cb_regen":
-        regen_key_flow(chat_id, user)
-    elif call.data == "cb_docs":
-        docs_flow(chat_id)
-    elif call.data == "cb_stats":
-        stats_flow(chat_id)
-    
-    try:
-        bot.answer_callback_query(call.id)
-    except Exception:
-        pass
 
-# ----------------- Business Flows -----------------
+    elif call.data == "cb_mykey":
+        try: bot.answer_callback_query(call.id)
+        except Exception: pass
+        mykey_flow(chat_id, user)
+
+    elif call.data == "cb_regen":
+        try: bot.answer_callback_query(call.id)
+        except Exception: pass
+        regen_key_flow(chat_id, user)
+
+    elif call.data == "cb_stats":
+        try: bot.answer_callback_query(call.id)
+        except Exception: pass
+        stats_flow(chat_id)
+
+    elif call.data == "cb_docs":
+        try: bot.answer_callback_query(call.id)
+        except Exception: pass
+        docs_flow(chat_id)
+
+    elif call.data == "cb_home":
+        try: bot.answer_callback_query(call.id)
+        except Exception: pass
+        handle_start(call.message)
 
 def generate_key_flow(chat_id: int, user):
     existing = database.get_user_key(user.id)
     if existing:
-        key = existing["api_key"]
-        reqs = existing.get("total_requests", 0)
-        safe_send(
-            chat_id,
-            f"ℹ️ <b>Aapki API Key already active hai:</b>\n\n"
-            f"🔑 <code>{key}</code> <i>(Tap to Copy)</i>\n\n"
-            f"📊 <b>Total Requests:</b> {reqs}\n"
-            f"🛡️ <b>Status:</b> Active\n\n"
-            f"Agar nayi key chahiye toh <b>Regenerate Key</b> use karein.",
-            reply_markup=get_main_keyboard()
+        text = (
+            f"<blockquote>🔑 <b>ʏᴏᴜʀ ᴀᴀʏᴜʙᴏᴛs ᴀᴘɪ ᴋᴇʏ</b></blockquote>\n\n"
+            f"<b>ʏᴏᴜ ᴀʟʀᴇᴀᴅʏ ʜᴀᴠᴇ ᴀɴ ᴀᴄᴛɪᴠᴇ ᴀᴘɪ ᴋᴇʏ :</b>\n\n"
+            f"<code>{existing['api_key']}</code> (<i>ᴛᴀᴘ ᴛᴏ ᴄᴏᴘʏ</i>)\n\n"
+            f"» <b>ᴛᴏᴛᴀʟ ʀᴇǫᴜᴇsᴛs:</b> <code>{existing['total_requests']}</code>\n"
+            f"» <b>sᴛᴀᴛᴜs:</b> <code>{existing['status'].upper()}</code>\n"
+            f"» <b>ʀᴀᴛᴇ ʟɪᴍɪᴛ:</b> <code>{config.RATE_LIMIT_PER_MINUTE} ʀᴇǫ/ᴍɪɴ</code>\n\n"
+            f"<blockquote>📌 <i>ᴀᴘɴᴇ ᴍᴜsɪᴄ ʙᴏᴛ ᴋᴇ <code>config.py</code> ᴍᴇɪɴ <code>API_KEY</code> ᴋᴏ ɪs ᴋᴇʏ sᴇ ʀᴇᴘʟᴀᴄᴇ ᴋᴀʀᴇɪɴ!</i></blockquote>"
         )
-        return
-
-    new_key = database.generate_api_key(user.id, user.username)
-    safe_send(
-        chat_id,
-        f"🎉 <b>Aapki New API Key Successfully Generate Ho Gayi!</b>\n\n"
-        f"🔑 <b>API Key:</b>\n"
-        f"<code>{new_key}</code> <i>(Tap to Copy)</i>\n\n"
-        f"📌 <b>Music Bot Setup:</b>\n"
-        f"Apne Music Bot ke <code>config.py</code> ya <code>.env</code> me ye dalein:\n"
-        f"<code>API_KEY = {new_key}</code>\n"
-        f"<code>API_URL = http://localhost:8080</code>\n\n"
-        f"⚠️ <i>Is key ko safe rakhein aur kisi ke saath share na karein!</i>",
-        reply_markup=get_main_keyboard()
-    )
+    else:
+        new_key = database.generate_api_key(user.id, user.username or user.first_name)
+        text = (
+            f"<blockquote>🎉 <b>ᴀᴘɪ ᴋᴇʏ ɢᴇɴᴇʀᴀᴛᴇᴅ sᴜᴄᴄᴇssғᴜʟʟʏ!</b></blockquote>\n\n"
+            f"<b>ʏᴏᴜʀ ɴᴇᴡ ᴀᴀʏᴜʙᴏᴛs ᴀᴘɪ ᴋᴇʏ :</b>\n\n"
+            f"<code>{new_key}</code> (<i>ᴛᴀᴘ ᴛᴏ ᴄᴏᴘʏ</i>)\n\n"
+            f"» <b>ʀᴀᴛᴇ ʟɪᴍɪᴛ:</b> <code>{config.RATE_LIMIT_PER_MINUTE} ʀᴇǫ/ᴍɪɴ</code>\n"
+            f"» <b>ᴇxᴘɪʀʏ:</b> <code>ɴᴇᴠᴇʀ (ʟɪғᴇᴛɪᴍᴇ ғʀᴇᴇ)</code>\n"
+            f"» <b>ғᴇᴀᴛᴜʀᴇs:</b> <code>𝟹𝟸𝟶ᴋʙᴘs + ᴛɢ ᴄᴀᴄʜᴇ + ʏᴛ-ᴅʟᴘ</code>\n\n"
+            f"<blockquote>📌 <i>ᴀᴘɴᴇ ᴍᴜsɪᴄ ʙᴏᴛ ᴋᴇ <code>config.py</code> ᴍᴇɪɴ <code>API_KEY = \"{new_key}\"</code> sᴇᴛ ᴋᴀʀᴇɪɴ!</i></blockquote>"
+        )
+    keyboard = types.InlineKeyboardMarkup(row_width=2)
+    b1 = types.InlineKeyboardButton("🔄 ʀᴇɢᴇɴᴇʀᴀᴛᴇ", callback_data="cb_regen")
+    b2 = types.InlineKeyboardButton("📖 ᴀᴘɪ ᴅᴏᴄs", callback_data="cb_docs")
+    b3 = types.InlineKeyboardButton("🔙 ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="cb_home")
+    keyboard.add(b1, b2)
+    keyboard.add(b3)
+    safe_send(chat_id, text, reply_markup=keyboard)
 
 def mykey_flow(chat_id: int, user):
-    data = database.get_user_key(user.id)
-    if not data:
-        safe_send(
-            chat_id,
-            "❌ <b>Aapke paas koi active API Key nahi hai!</b>\n\n"
-            "Nayi key generate karne ke liye <b>🔑 Get API Key</b> button dabayein.",
-            reply_markup=get_main_keyboard()
+    key_info = database.get_user_key(user.id)
+    if not key_info:
+        text = (
+            f"<blockquote>❌ <b>ɴᴏ ᴀᴘɪ ᴋᴇʏ ғᴏᴜɴᴅ!</b></blockquote>\n\n"
+            f"Aapne abhi tak koi API Key generate nahi ki hai.\n\n"
+            f"Niche diye <b>ɢᴇᴛ ᴀᴘɪ ᴋᴇʏ</b> button par click karke apni key prapt karein!"
         )
-        return
+        keyboard = types.InlineKeyboardMarkup(row_width=1)
+        keyboard.add(types.InlineKeyboardButton("🔑 ɢᴇᴛ ᴀᴘɪ ᴋᴇʏ", callback_data="cb_getkey"))
+        keyboard.add(types.InlineKeyboardButton("🔙 ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="cb_home"))
+        return safe_send(chat_id, text, reply_markup=keyboard)
 
-    created = data.get("created_at")
-    created_str = created.strftime("%d-%b-%Y %H:%M UTC") if isinstance(created, datetime.datetime) else "N/A"
-    username_safe = html.escape(user.username or user.first_name or "User")
+    created_at = key_info.get("created_at")
+    created_str = created_at.strftime("%Y-%m-%d %H:%M") if isinstance(created_at, datetime.datetime) else "N/A"
+    last_used = key_info.get("last_used")
+    used_str = last_used.strftime("%Y-%m-%d %H:%M") if isinstance(last_used, datetime.datetime) else "Never"
 
-    safe_send(
-        chat_id,
-        f"📊 <b>Aapka API Account Overview:</b>\n\n"
-        f"👤 <b>User:</b> @{username_safe}\n"
-        f"🔑 <b>API Key:</b> <code>{data.get('api_key')}</code>\n"
-        f"💎 <b>Plan:</b> {data.get('plan', 'Standard')}\n"
-        f"🚀 <b>Total Songs Streamed:</b> {data.get('total_requests', 0)}\n"
-        f"📅 <b>Created:</b> {created_str}\n"
-        f"🟢 <b>Status:</b> Active",
-        reply_markup=get_main_keyboard()
+    text = (
+        f"<blockquote>📋 <b>ʏᴏᴜʀ ᴀᴘɪ ᴋᴇʏ ᴅᴇᴛᴀɪʟs &amp; sᴛᴀᴛs</b></blockquote>\n\n"
+        f"» <b>ᴀᴘɪ ᴋᴇʏ:</b> <code>{key_info['api_key']}</code>\n"
+        f"» <b>sᴛᴀᴛᴜs:</b> <code>{key_info.get('status', 'active').upper()}</code>\n"
+        f"» <b>ᴛᴏᴛᴀʟ ʀᴇǫᴜᴇsᴛs:</b> <code>{key_info.get('total_requests', 0)}</code>\n"
+        f"» <b>ʀᴀᴛᴇ ʟɪᴍɪᴛ:</b> <code>{config.RATE_LIMIT_PER_MINUTE} ʀᴇǫ/ᴍɪɴ</code>\n"
+        f"» <b>ᴄʀᴇᴀᴛᴇᴅ ᴏɴ:</b> <code>{created_str} UTC</code>\n"
+        f"» <b>ʟᴀsᴛ ᴜsᴇᴅ:</b> <code>{used_str}</code>\n\n"
+        f"<blockquote>💡 <i>ʏᴏᴜʀ ᴋᴇʏ ɪs ᴀᴄᴛɪᴠᴇ ᴀɴᴅ ʀᴇᴀᴅʏ ғᴏʀ ᴜʟᴛʀᴀ-ғᴀsᴛ sᴛʀᴇᴀᴍɪɴɢ!</i></blockquote>"
     )
+    keyboard = types.InlineKeyboardMarkup(row_width=2)
+    b1 = types.InlineKeyboardButton("🔄 ʀᴇɢᴇɴᴇʀᴀᴛᴇ", callback_data="cb_regen")
+    b2 = types.InlineKeyboardButton("📖 sᴇᴛᴜᴘ ᴅᴏᴄs", callback_data="cb_docs")
+    b3 = types.InlineKeyboardButton("🔙 ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="cb_home")
+    keyboard.add(b1, b2)
+    keyboard.add(b3)
+    safe_send(chat_id, text, reply_markup=keyboard)
 
 def regen_key_flow(chat_id: int, user):
-    new_key = database.generate_api_key(user.id, user.username)
-    safe_send(
-        chat_id,
-        f"🔄 <b>Purani key revoke kar di gayi hai!</b>\n\n"
-        f"✨ <b>Aapki Fresh API Key:</b>\n"
-        f"<code>{new_key}</code> <i>(Tap to Copy)</i>\n\n"
-        f"⚠️ <i>Apne bot me new key update kar lein warna puraana bot chalna band ho jayega.</i>",
-        reply_markup=get_main_keyboard()
+    new_key = database.generate_api_key(user.id, user.username or user.first_name)
+    text = (
+        f"<blockquote>🔄 <b>ᴀᴘɪ ᴋᴇʏ ʀᴇɢᴇɴᴇʀᴀᴛᴇᴅ!</b></blockquote>\n\n"
+        f"Aapki purani key invalidate kar di gayi hai. Nayi API Key:\n\n"
+        f"<code>{new_key}</code> (<i>ᴛᴀᴘ ᴛᴏ ᴄᴏᴘʏ</i>)\n\n"
+        f"<blockquote>⚠️ <b>ɪᴍᴘᴏʀᴛᴀɴᴛ:</b> ᴀᴘɴᴇ ᴍᴜsɪᴄ ʙᴏᴛ ᴋᴇ <code>config.py</code> ᴍᴇɪɴ ɴᴀʏɪ ᴋᴇʏ ᴜᴘᴅᴀᴛᴇ ᴋᴀʀᴋᴇ ʙᴏᴛ ʀᴇsᴛᴀʀᴛ ᴋᴀʀᴇɪɴ!</blockquote>"
     )
+    keyboard = types.InlineKeyboardMarkup(row_width=1)
+    keyboard.add(types.InlineKeyboardButton("🔙 ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="cb_home"))
+    safe_send(chat_id, text, reply_markup=keyboard)
 
 def stats_flow(chat_id: int):
-    st = database.get_system_stats()
-    safe_send(
-        chat_id,
-        f"📈 <b>Live System Statistics:</b>\n\n"
-        f"👥 <b>Total Developers / Users:</b> {st['total_users']}\n"
-        f"🔑 <b>Total Active Keys:</b> {st['active_keys']}\n"
-        f"⚡ <b>Total Songs Processed:</b> {st['total_requests']}\n"
-        f"💾 <b>Cached Songs in Telegram Dump:</b> {st.get('total_cached_songs', 0)}\n"
-        f"🟢 <b>API Engine:</b> Online 🚀",
-        reply_markup=get_main_keyboard()
+    stats = database.get_system_stats()
+    text = (
+        f"<blockquote>📊 <b>ᴀᴀʏᴜʙᴏᴛs ᴘʟᴀᴛғᴏʀᴍ sᴛᴀᴛɪsᴛɪᴄs</b></blockquote>\n\n"
+        f"» <b>ᴛᴏᴛᴀʟ ʀᴇɢɪsᴛᴇʀᴇᴅ ᴜsᴇʀs:</b> <code>{stats.get('total_users', 0)}</code>\n"
+        f"» <b>ᴛᴏᴛᴀʟ ᴀᴄᴛɪᴠᴇ ᴀᴘɪ ᴋᴇʏs:</b> <code>{stats.get('total_keys', 0)}</code>\n"
+        f"» <b>ᴛᴏᴛᴀʟ ᴀᴘɪ ʀᴇǫᴜᴇsᴛs:</b> <code>{stats.get('total_requests', 0)}</code>\n"
+        f"» <b>ᴛᴇʟᴇɢʀᴀᴍ ᴄᴀᴄʜᴇᴅ ᴛʀᴀᴄᴋs:</b> <code>{stats.get('cached_audios', 0)}</code>\n"
+        f"» <b>ᴇɴɢɪɴᴇ ᴠᴇʀsɪᴏɴ:</b> <code>{config.API_VERSION}</code>\n"
+        f"» <b>ᴜᴘᴛɪᴍᴇ / sᴛᴀᴛᴜs:</b> <code>𝟷𝟶𝟶% ᴏᴘᴇʀᴀᴛɪᴏɴᴀʟ 🟢</code>\n\n"
+        f"<blockquote>⚡ <i>sᴇʀᴠɪɴɢ ʜɪɢʜ-sᴘᴇᴇᴅ 𝟹𝟸𝟶ᴋʙᴘs sᴛʀᴇᴀᴍs ᴡᴏʀʟᴅᴡɪᴅᴇ!</i></blockquote>"
     )
+    keyboard = types.InlineKeyboardMarkup(row_width=1)
+    keyboard.add(types.InlineKeyboardButton("🔙 ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="cb_home"))
+    safe_send(chat_id, text, reply_markup=keyboard)
 
 def docs_flow(chat_id: int):
-    safe_send(
-        chat_id,
-        f"📖 <b>API Integration Quickstart:</b>\n\n"
-        f"<b>1. Song Download Endpoint (MusicBot):</b>\n"
-        f"<code>GET /download?url=VIDEO_ID&amp;type=audio&amp;api_key=YOUR_KEY</code>\n\n"
-        f"<b>2. JioSaavn Direct 320kbps Stream:</b>\n"
-        f"<code>GET /saavn/stream?query=kesariya&amp;api_key=YOUR_KEY</code>\n\n"
-        f"<b>3. Config in Bot:</b>\n"
-        f"<code>API_URL = https://your-domain.com</code>\n"
-        f"<code>API_KEY = YOUR_KEY</code>\n",
-        reply_markup=get_main_keyboard()
+    api_url = getattr(config, "API_URL", "https://aayuapi.onrender.com")
+    text = (
+        f"<blockquote>📖 <b>ᴀᴀʏᴜʙᴏᴛs ᴀᴘɪ ɪɴᴛᴇɢʀᴀᴛɪᴏɴ ɢᴜɪᴅᴇ</b></blockquote>\n\n"
+        f"<b>𝟷. sᴇᴛᴜᴘ ɪɴ ʏᴏᴜʀ ᴍᴜsɪᴄ ʙᴏᴛ (config.py):</b>\n"
+        f"<pre>"
+        f"API_URL = \"{api_url}\"\n"
+        f"API_KEY = \"YOUR_GENERATED_API_KEY\"\n"
+        f"</pre>\n\n"
+        f"<b>𝟸. ᴀᴠᴀɪʟᴀʙʟᴇ ᴇɴᴅᴘᴏɪɴᴛs:</b>\n"
+        f"• <b>ᴅᴏᴡɴʟᴏᴀᴅ / sᴛʀᴇᴀᴍ:</b>\n"
+        f"<code>GET /download?url={{video_id}}&amp;type=audio&amp;api_key={{key}}</code>\n\n"
+        f"• <b>sᴇᴀʀᴄʜ (ʏᴛ-ᴅʟᴘ ᴀɴᴅʀᴏɪᴅ):</b>\n"
+        f"<code>GET /search?query={{song_name}}&amp;limit=1&amp;api_key={{key}}</code>\n\n"
+        f"• <b>ᴊɪᴏsᴀᴀᴠɴ 𝟹𝟸𝟶ᴋʙᴘs:</b>\n"
+        f"<code>GET /saavn/stream?query={{song}}&amp;api_key={{key}}</code>\n\n"
+        f"<blockquote>💡 <i>ғᴏʀ ᴀɴʏ ʜᴇʟᴘ, ᴊᴏɪɴ ᴏᴜʀ sᴜᴘᴘᴏʀᴛ ɢʀᴏᴜᴘ!</i></blockquote>"
     )
-
-if __name__ == "__main__":
-    print("🤖 Telegram KeyBot started on @testaayu113bot...")
-    bot.infinity_polling(skip_pending=True)
+    keyboard = types.InlineKeyboardMarkup(row_width=2)
+    keyboard.add(types.InlineKeyboardButton("💬 sᴜᴘᴘᴏʀᴛ", url="https://t.me/frozentools"))
+    keyboard.add(types.InlineKeyboardButton("🔙 ʙᴀᴄᴋ ᴛᴏ ᴍᴇɴᴜ", callback_data="cb_home"))
+    safe_send(chat_id, text, reply_markup=keyboard)
