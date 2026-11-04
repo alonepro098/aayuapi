@@ -57,13 +57,13 @@ VIDEO_EXTRACT_OPTS = {
 }
 
 def search_tracks(query: str, limit: int = 5) -> List[Dict[str, Any]]:
-    """Fast search for songs on YouTube."""
+    """Fast search for songs on YouTube, returning only valid playable tracks."""
     cache_key = f"search:{query}:{limit}"
     cached = get_cached(cache_key)
     if cached:
         return cached
 
-    search_query = f"ytsearch{limit}:{query}" if not query.startswith("http") else query
+    search_query = f"ytsearch{limit + 3}:{query}" if not query.startswith("http") else query
     results = []
 
     try:
@@ -75,15 +75,19 @@ def search_tracks(query: str, limit: int = 5) -> List[Dict[str, Any]]:
                 if not item:
                     continue
                 video_id = item.get("id")
+                if not video_id:
+                    continue
                 results.append({
                     "id": video_id,
-                    "title": item.get("title"),
-                    "duration": item.get("duration"),
+                    "title": item.get("title", ""),
+                    "duration": item.get("duration", 0),
                     "duration_formatted": format_duration(item.get("duration")),
                     "uploader": item.get("uploader") or item.get("channel"),
-                    "url": f"https://www.youtube.com/watch?v={video_id}" if video_id else item.get("url"),
-                    "thumbnail": f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg" if video_id else None
+                    "url": f"https://www.youtube.com/watch?v={video_id}",
+                    "thumbnail": f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
                 })
+                if len(results) >= limit:
+                    break
         
         set_cached(cache_key, results, ttl=1800)
         return results
@@ -92,31 +96,63 @@ def search_tracks(query: str, limit: int = 5) -> List[Dict[str, Any]]:
         return []
 
 def extract_stream(query_or_url: str, media_type: str = "audio") -> Optional[Dict[str, Any]]:
-    """Extracts direct audio or video stream URL for Telegram Voice Chat & Download."""
+    """Extracts direct audio or video stream URL with automatic geo-bypass fallback."""
     clean_query = query_or_url.strip()
     cache_key = f"stream:{media_type}:{clean_query}"
     cached = get_cached(cache_key)
     if cached:
         return cached
 
-    # Detect if query is a direct video ID (11 chars) or URL to skip costly searching
+    opts = VIDEO_EXTRACT_OPTS if media_type == "video" else AUDIO_EXTRACT_OPTS
+
+    # Detect target query type
     if clean_query.startswith("http"):
         target = clean_query
     elif len(clean_query) == 11 and not " " in clean_query:
         target = f"https://www.youtube.com/watch?v={clean_query}"
     else:
-        target = f"ytsearch1:{clean_query}"
-    opts = VIDEO_EXTRACT_OPTS if media_type == "video" else AUDIO_EXTRACT_OPTS
+        target = f"ytsearch5:{clean_query}"
 
+    entry = None
     try:
         with yt_dlp.YoutubeDL(opts) as ydl:
-            info = ydl.extract_info(target, download=False)
-            
-            # If multiple entries (search)
-            if "entries" in info and info["entries"]:
-                entry = info["entries"][0]
-            else:
-                entry = info
+            try:
+                info = ydl.extract_info(target, download=False)
+                if "entries" in info and info["entries"]:
+                    for e in info["entries"]:
+                        if not e:
+                            continue
+                        vid = e.get("id")
+                        try:
+                            sub_info = ydl.extract_info(f"https://www.youtube.com/watch?v={vid}", download=False)
+                            if sub_info.get("url") or sub_info.get("formats"):
+                                entry = sub_info
+                                break
+                        except Exception:
+                            continue
+                else:
+                    entry = info
+            except Exception as direct_err:
+                err_str = str(direct_err).lower()
+                # If target is geo-blocked (e.g. Pakistani TV channels in India) or unavailable, find unblocked mirror
+                if "unavailable" in err_str or "blocked" in err_str or "not available" in err_str or "order from the government" in err_str:
+                    print(f"[GEO-FALLBACK] Target '{clean_query}' is geo-blocked. Searching unblocked uploads...")
+                    fallback_query = f"ytsearch5:{clean_query}"
+                    res = ydl.extract_info(fallback_query, download=False)
+                    for e in res.get("entries", []):
+                        eid = e.get("id")
+                        if not eid or eid == clean_query:
+                            continue
+                        try:
+                            sub_info = ydl.extract_info(f"https://www.youtube.com/watch?v={eid}", download=False)
+                            if sub_info.get("url") or sub_info.get("formats"):
+                                entry = sub_info
+                                print(f"[GEO-FALLBACK SUCCESS] Found playable alternative {eid} for '{clean_query}'")
+                                break
+                        except Exception:
+                            continue
+                else:
+                    raise direct_err
 
             if not entry:
                 return None
@@ -138,8 +174,8 @@ def extract_stream(query_or_url: str, media_type: str = "audio") -> Optional[Dic
 
             result = {
                 "id": video_id,
-                "title": entry.get("title"),
-                "duration": entry.get("duration"),
+                "title": entry.get("title", ""),
+                "duration": entry.get("duration", 0),
                 "duration_formatted": format_duration(entry.get("duration")),
                 "uploader": entry.get("uploader"),
                 "thumbnail": entry.get("thumbnail") or (f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg" if video_id else None),
