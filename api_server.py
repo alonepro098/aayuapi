@@ -117,7 +117,7 @@ def upload_and_cache_telegram(file_path: str, video_id: str, title: str, duratio
 
 # ----------------- API Endpoints -----------------
 
-@app.get("/")
+@app.api_route("/", methods=["GET", "HEAD"])
 def home():
     stats = database.get_system_stats()
     return {
