@@ -414,3 +414,20 @@ def platform_stats():
         "status": True,
         "metrics": database.get_system_stats()
     }
+
+
+@app.get("/debug")
+def debug_ytdlp(url: str = "izdeBydQFFA"):
+    import yt_dlp, traceback
+    opts = {
+        "format": "18/bestaudio/best",
+        "quiet": False,
+        "extractor_args": {"youtube": {"player_client": ["android", "ios"]}},
+    }
+    try:
+        with yt_dlp.YoutubeDL(opts) as ydl:
+            info = ydl.extract_info(f"https://www.youtube.com/watch?v={url}", download=False)
+            formats = [{"id": f.get("format_id"), "acodec": f.get("acodec"), "has_url": bool(f.get("url"))} for f in info.get("formats", [])]
+            return {"status": True, "title": info.get("title"), "formats": formats}
+    except Exception as e:
+        return {"status": False, "error": str(e), "traceback": traceback.format_exc()}
