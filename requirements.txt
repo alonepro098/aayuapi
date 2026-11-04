@@ -3,6 +3,6 @@ uvicorn[standard]>=0.23.0
 pymongo[srv]>=4.6.0
 pyTelegramBotAPI>=4.14.0
 httpx>=0.25.0
-yt-dlp>=2024.08.06
+yt-dlp>=2025.01.01
 cryptography>=41.0.0
 aiohttp>=3.9.0
