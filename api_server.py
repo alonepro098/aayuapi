@@ -215,8 +215,10 @@ async def download_media(
                     if saavn_track and saavn_track.get("stream_url"):
                         saavn_title_lower = saavn_track.get("title", "").lower()
                         clean_lower = clean_title.lower()
-                        words = [w for w in clean_lower.split() if len(w) > 2]
-                        if any(w in saavn_title_lower for w in words):
+                        COMMON_FILTER_WORDS = {'ost', 'soundtrack', 'official', 'video', 'song', 'full', 'audio', 'lyrics', 'hd', '4k', 'from', 'title', 'music', 'pakistani', 'drama'}
+                        w1 = set(re.findall(r'[a-zA-Z]{3,}', clean_lower)) - COMMON_FILTER_WORDS
+                        w2 = set(re.findall(r'[a-zA-Z]{3,}', saavn_title_lower)) - COMMON_FILTER_WORDS
+                        if len(w1.intersection(w2)) >= 1:
                             print(f"[ACCELERATOR] Verified match '{clean_title}' <-> '{saavn_track.get('title')}' on JioSaavn! Using 320kbps CDN.")
                             stream_url = saavn_track["stream_url"]
                             headers = {"User-Agent": "Mozilla/5.0"}
