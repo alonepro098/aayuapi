@@ -1,3 +1,4 @@
+BLOCKED_CHANNELS = ["ary digital", "hum tv", "geo news", "geo entertainment", "har pal geo", "green tv", "express tv"]
 import time
 import yt_dlp
 from typing import Dict, Any, List, Optional
