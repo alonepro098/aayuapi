@@ -33,7 +33,7 @@ FAST_SEARCH_OPTS = {
 }
 
 AUDIO_EXTRACT_OPTS = {
-    "format": "bestaudio/best",
+    "format": "18/bestaudio/best",
     "quiet": True,
     "no_warnings": True,
     "noplaylist": True,
@@ -41,11 +41,11 @@ AUDIO_EXTRACT_OPTS = {
     "youtube_include_dash_manifest": False,
     "youtube_include_hls_manifest": False,
     "no_check_certificates": True,
-    "extractor_args": {"youtube": {"player_client": ["android"]}},
+    "extractor_args": {"youtube": {"player_client": ["android", "ios"]}},
 }
 
 VIDEO_EXTRACT_OPTS = {
-    "format": "best[ext=mp4]/best",
+    "format": "best[ext=mp4]/18/best",
     "quiet": True,
     "no_warnings": True,
     "noplaylist": True,
@@ -53,7 +53,7 @@ VIDEO_EXTRACT_OPTS = {
     "youtube_include_dash_manifest": False,
     "youtube_include_hls_manifest": False,
     "no_check_certificates": True,
-    "extractor_args": {"youtube": {"player_client": ["android"]}},
+    "extractor_args": {"youtube": {"player_client": ["android", "ios"]}},
 }
 
 def search_tracks(query: str, limit: int = 5) -> List[Dict[str, Any]]:
@@ -160,15 +160,15 @@ def extract_stream(query_or_url: str, media_type: str = "audio") -> Optional[Dic
             video_id = entry.get("id")
             stream_url = entry.get("url")
 
-            # Fallback if stream URL is nested in formats
+            # Fallback if stream URL is nested in formats (picks Format 18 or direct stream)
             if not stream_url and "formats" in entry:
                 if media_type == "audio":
-                    formats = [f for f in entry["formats"] if f.get("acodec") != "none" and f.get("vcodec") == "none"]
-                    if formats:
-                        formats.sort(key=lambda x: x.get("abr", 0) or 0, reverse=True)
-                        stream_url = formats[0].get("url")
+                    with_audio = [f for f in entry["formats"] if f.get("acodec") != "none" and f.get("url")]
+                    if with_audio:
+                        f18 = [f for f in with_audio if str(f.get("format_id")) == "18"]
+                        stream_url = f18[0].get("url") if f18 else with_audio[0].get("url")
                 else:
-                    formats = [f for f in entry["formats"] if f.get("vcodec") != "none"]
+                    formats = [f for f in entry["formats"] if f.get("vcodec") != "none" and f.get("url")]
                     if formats:
                         stream_url = formats[-1].get("url")
 
@@ -187,7 +187,8 @@ def extract_stream(query_or_url: str, media_type: str = "audio") -> Optional[Dic
             }
 
             # Cache the extracted stream for 30 minutes
-            set_cached(cache_key, result, ttl=1800)
+            if stream_url:
+                set_cached(cache_key, result, ttl=1800)
             return result
     except Exception as e:
         print(f"Error extracting stream ({media_type}): {e}")
@@ -199,5 +200,5 @@ def format_duration(seconds: Optional[int]) -> str:
     m, s = divmod(seconds, 60)
     h, m = divmod(m, 60)
     if h > 0:
-        return f"{h:02d}:{m:02d}:{s:02d}"
-    return f"{m:02d}:{s:02d}"
+        return f"{h}:{m:02d}:{s:02d}"
+    return f"{m}:{s:02d}"
