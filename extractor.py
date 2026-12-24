@@ -1,4 +1,5 @@
 BLOCKED_CHANNELS = ["ary digital", "hum tv", "geo news", "geo entertainment", "har pal geo", "green tv", "express tv"]
+import tempfile
 import time
 import yt_dlp
 from typing import Dict, Any, List, Optional
@@ -42,7 +43,6 @@ AUDIO_EXTRACT_OPTS = {
     "youtube_include_dash_manifest": False,
     "youtube_include_hls_manifest": False,
     "no_check_certificates": True,
-    "extractor_args": {"youtube": {"player_client": ["android", "ios"]}},
 }
 
 VIDEO_EXTRACT_OPTS = {
@@ -54,7 +54,6 @@ VIDEO_EXTRACT_OPTS = {
     "youtube_include_dash_manifest": False,
     "youtube_include_hls_manifest": False,
     "no_check_certificates": True,
-    "extractor_args": {"youtube": {"player_client": ["android", "ios"]}},
 }
 
 def search_tracks(query: str, limit: int = 5) -> List[Dict[str, Any]]:
@@ -116,7 +115,8 @@ def extract_stream(query_or_url: str, media_type: str = "audio") -> Optional[Dic
 
     entry = None
     try:
-        with yt_dlp.YoutubeDL(opts) as ydl:
+        from youtube import cookie_opts
+        with tempfile.TemporaryDirectory() as workdir, yt_dlp.YoutubeDL({**opts, **cookie_opts(workdir)}) as ydl:
             try:
                 info = ydl.extract_info(target, download=False)
                 if "entries" in info and info["entries"]:

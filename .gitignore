@@ -6,3 +6,4 @@ downloads/
 cloudflared.exe
 .env
 push_*.py
+cookies.txt

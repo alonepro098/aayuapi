@@ -100,7 +100,7 @@ def get_cached_telegram_audio(video_id: str):
         return None
     return audio_cache_col.find_one({"video_id": video_id})
 
-def save_cached_telegram_audio(video_id: str, file_id: str, title: str = "", duration: int = 0, message_id: int = 0):
+def save_cached_telegram_audio(video_id: str, file_id: str, title: str = "", duration: int = 0, message_id: int = 0, source: str = ""):
     """Saves uploaded audio file_id from the dump channel permanently into MongoDB."""
     if not video_id or not file_id:
         return None
@@ -111,6 +111,7 @@ def save_cached_telegram_audio(video_id: str, file_id: str, title: str = "", dur
         "title": title,
         "duration": duration,
         "message_id": message_id,
+        "source": source,
         "updated_at": datetime.datetime.utcnow()
     }
     return audio_cache_col.update_one(

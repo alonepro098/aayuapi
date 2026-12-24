@@ -3,17 +3,18 @@ import time
 import asyncio
 from collections import defaultdict
 from typing import Optional
+from urllib.parse import urlencode
 
-from fastapi import FastAPI, Header, Query, HTTPException, Depends, BackgroundTasks
+from fastapi import FastAPI, Header, Query, HTTPException, Depends, Request
 from fastapi.middleware.cors import CORSMiddleware
-from fastapi.responses import StreamingResponse
+from fastapi.responses import FileResponse, StreamingResponse
 import httpx
 import telebot
 
 import config
 import database
 import extractor
-import saavn
+import youtube
 
 app = FastAPI(
     title=config.API_TITLE,
@@ -74,7 +75,7 @@ tg_bot = telebot.TeleBot(config.BOT_TOKEN)
 
 # ----------------- Background Dump Cache Task -----------------
 
-def upload_and_cache_telegram(file_path: str, video_id: str, title: str, duration: int = 0):
+def upload_and_cache_telegram(file_path: str, video_id: str, title: str, duration: int = 0, source: str = ""):
     """Uploads downloaded audio to the Telegram Dump Channel and registers file_id in MongoDB."""
     try:
         if not os.path.exists(file_path) or os.path.getsize(file_path) < 1000:
@@ -102,18 +103,12 @@ def upload_and_cache_telegram(file_path: str, video_id: str, title: str, duratio
                 file_id=file_id,
                 title=title,
                 duration=duration,
-                message_id=msg.message_id
+                message_id=msg.message_id,
+                source=source
             )
             print(f"[CACHE SUCCESS] Saved {video_id} permanently in MongoDB! File ID: {file_id[:15]}...")
     except Exception as e:
         print(f"[CACHE ERROR] Failed to upload to dump channel: {e}")
-    finally:
-        # Clean up temporary file
-        if os.path.exists(file_path):
-            try:
-                os.remove(file_path)
-            except Exception:
-                pass
 
 # ----------------- API Endpoints -----------------
 
@@ -128,7 +123,7 @@ def home():
         "stats": stats,
         "features": {
             "telegram_cache": "Enabled (Instant Playback)",
-            "jiosaavn_320kbps": "Enabled",
+            "youtube": "ShrutiBots + yt-dlp fallback",
             "rate_limit": f"{config.RATE_LIMIT_PER_MINUTE} req/min",
             "fsub_channel": config.FORCE_JOIN_CHANNEL,
             "dump_channel": config.AUDIO_DUMP_CHANNEL
@@ -136,192 +131,80 @@ def home():
         "endpoints": {
             "download": "/download?url={video_id_or_url}&type={audio|video}&api_key={your_key}",
             "stream": "/stream?query={song_name_or_url}&api_key={your_key}",
-            "saavn_stream": "/saavn/stream?query={song_name}&api_key={your_key}",
+            "prefetch": "/prefetch?url={video_id_or_url}&api_key={your_key}",
+            "autoplay": "/autoplay?api_key={your_key}",
             "cache_check": "/cache/check?video_id={video_id}&api_key={your_key}",
             "stats": "/stats"
         }
     }
 
+def cache_new_audio(path: str, video_id: str, source: str):
+    meta = extractor.get_cached(f"meta:{video_id}") or {}
+    upload_and_cache_telegram(path, video_id, meta.get("title") or video_id, int(meta.get("duration") or 0), source)
+
+def require_video_id(value: str) -> str:
+    video_id = youtube.extract_video_id(value)
+    if not video_id:
+        raise HTTPException(status_code=400, detail={"status": False, "message": "Provide a YouTube URL or 11-character video ID."})
+    return video_id
+
 @app.get("/download")
 async def download_media(
     url: str = Query(..., description="YouTube URL or Video ID"),
     type: str = Query("audio", description="Type: audio or video"),
-    background_tasks: BackgroundTasks = BackgroundTasks(),
     token_data: dict = Depends(verify_token)
 ):
-    """Direct audio stream provider for Telegram Voice Chat & Downloads with Telegram Cache."""
-    media_type = "video" if type.lower() == "video" else "audio"
-    video_id = url.split("v=")[-1].split("&")[0] if "v=" in url else url
+    """Serves audio from the local cache, fetching it first if needed."""
+    video_id = require_video_id(url)
 
-    # 1. CHECK TELEGRAM DUMP CACHE FIRST
-    if media_type == "audio":
-        cached = database.get_cached_telegram_audio(video_id)
-        if cached and cached.get("file_id"):
-            file_id = cached["file_id"]
-            try:
-                print(f"[CACHE HIT] Found Telegram cached audio for {video_id}! Streaming via Telegram CDN...")
-                file_info = tg_bot.get_file(file_id)
-                tg_url = f"https://api.telegram.org/file/bot{config.BOT_TOKEN}/{file_info.file_path}"
-                
-                async def telegram_stream_generator():
-                    async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0)) as client:
-                        async with client.stream("GET", tg_url) as resp:
-                            async for chunk in resp.aiter_bytes(chunk_size=131072):
-                                yield chunk
-                                
-                return StreamingResponse(
-                    telegram_stream_generator(),
-                    media_type="audio/mpeg",
-                    headers={
-                        "Content-Disposition": f'attachment; filename="{video_id}.mp3"',
-                        "Accept-Ranges": "bytes",
-                        "X-Cache": "HIT"
-                    }
-                )
-            except Exception as e:
-                print(f"[CACHE MISS/ERROR] Failed to fetch Telegram file: {e}")
-
-    # 2. CHECK JIOSAAVN 320KBPS CDN (SUPER SPEED & ZERO YT THROTTLING)
-    stream_url = None
-    headers = {}
-    title = ""
-    duration = 0
-
-    # 2A. Direct Saavn Request (saavn_ prefix)
-    if media_type == "audio" and (url.startswith("saavn_") or video_id.startswith("saavn_")):
-        saavn_sid = video_id.replace("saavn_", "").strip()
-        saavn_track = saavn.get_saavn_stream(saavn_sid)
-        if saavn_track and saavn_track.get("stream_url"):
-            print(f"[DIRECT SAAVN] Serving high-speed CDN stream for {saavn_sid}: {saavn_track.get('title')}")
-            stream_url = saavn_track["stream_url"]
-            headers = {"User-Agent": "Mozilla/5.0"}
-            title = saavn_track.get("title", "")
-            duration = saavn_track.get("duration", 0)
-
-    if not stream_url and media_type == "audio":
-        stream_info = extractor.extract_stream(url, media_type=media_type)
-        if stream_info:
-            raw_title = stream_info.get("title", "")
-            title = raw_title
-            duration = stream_info.get("duration", 0)
-            
-            # Clean title to search on JioSaavn
-            import re
-            clean_title = re.sub(r'\(.*?\)|\[.*?\]', '', raw_title)
-            clean_title = clean_title.split('|')[0].strip()
-            if len(clean_title) >= 3:
-                try:
-                    saavn_track = saavn.get_saavn_stream(clean_title)
-                    if saavn_track and saavn_track.get("stream_url"):
-                        saavn_title_lower = saavn_track.get("title", "").lower()
-                        clean_lower = clean_title.lower()
-                        COMMON_FILTER_WORDS = {'ost', 'soundtrack', 'official', 'video', 'song', 'full', 'audio', 'lyrics', 'hd', '4k', 'from', 'title', 'music', 'pakistani', 'drama'}
-                        w1 = set(re.findall(r'[a-zA-Z]{3,}', clean_lower)) - COMMON_FILTER_WORDS
-                        w2 = set(re.findall(r'[a-zA-Z]{3,}', saavn_title_lower)) - COMMON_FILTER_WORDS
-                        if len(w1.intersection(w2)) >= 1:
-                            print(f"[ACCELERATOR] Verified match '{clean_title}' <-> '{saavn_track.get('title')}' on JioSaavn! Using 320kbps CDN.")
-                            stream_url = saavn_track["stream_url"]
-                            headers = {"User-Agent": "Mozilla/5.0"}
-                            title = saavn_track.get("title", title)
-                            duration = saavn_track.get("duration", duration) or duration
-                        else:
-                            print(f"[ACCELERATOR] Title mismatch between YouTube ('{clean_title}') and Saavn ('{saavn_track.get('title')}'). Retaining authentic YouTube audio.")
-                except Exception as e:
-                    print(f"[ACCELERATOR] Saavn search skipped: {e}")
-
-        if not stream_url and stream_info and stream_info.get("stream_url"):
-            stream_url = stream_info["stream_url"]
-            headers = stream_info.get("http_headers", {})
-    else:
-        stream_info = extractor.extract_stream(url, media_type=media_type)
-        if stream_info:
-            stream_url = stream_info.get("stream_url")
-            headers = stream_info.get("http_headers", {})
-            title = stream_info.get("title", "")
-            duration = stream_info.get("duration", 0)
-
-    if not stream_url:
-        raise HTTPException(
-            status_code=404,
-            detail={"status": False, "message": f"Could not extract stream for '{url}'"}
-        )
-
-    mime_type = "audio/mpeg" if media_type == "audio" else "video/mp4"
-    filename = f"{video_id}.{'mp3' if media_type == 'audio' else 'mp4'}"
-
-    # Temporary directory for caching download in background
-    os.makedirs("temp_cache", exist_ok=True)
-    temp_file = os.path.join("temp_cache", f"{video_id}.mp3")
-
-    async def stream_generator():
-        # Stream chunks to client while saving to temp file for Telegram cache
-        save_file = open(temp_file, "wb") if media_type == "audio" else None
+    if type.lower() != "video":
         try:
-            async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0)) as client:
-                async with client.stream("GET", stream_url, headers=headers) as resp:
-                    async for chunk in resp.aiter_bytes(chunk_size=131072):
-                        if save_file:
-                            save_file.write(chunk)
-                        yield chunk
-        finally:
-            if save_file and not save_file.closed:
-                save_file.close()
-            if os.path.exists(temp_file) and os.path.getsize(temp_file) > 10000:
-                print(f"[CACHE TRIGGER] {video_id} ({os.path.getsize(temp_file)} bytes). Launching Telegram upload thread...")
-                import threading
-                threading.Thread(
-                    target=upload_and_cache_telegram,
-                    args=(temp_file, video_id, title, duration),
-                    daemon=True
-                ).start()
-            else:
-                print(f"[CACHE TRIGGER FAILED] {temp_file} was not saved or is too small.")
+            path, hit = await youtube.get_audio(video_id, tg_bot, cache_new_audio)
+        except Exception as e:
+            print(f"[DOWNLOAD] {video_id}: {e}")
+            raise HTTPException(status_code=502, detail={"status": False, "message": f"Could not fetch audio for '{video_id}'"})
+        mime, ext = youtube.media_info(path)
+        return FileResponse(path, media_type=mime, filename=f"{video_id}.{ext}", headers={"X-Cache": "HIT" if hit else "MISS"})
 
-    return StreamingResponse(
-        stream_generator(),
-        media_type=mime_type,
-        headers={
-            "Content-Disposition": f'attachment; filename="{filename}"',
-            "Accept-Ranges": "bytes",
-            "X-Cache": "MISS"
-        }
-    )
+    info = await asyncio.to_thread(extractor.extract_stream, video_id, "video")
+    if not info or not info.get("stream_url"):
+        raise HTTPException(status_code=502, detail={"status": False, "message": f"Could not fetch video for '{video_id}'"})
 
-# ----------------- JioSaavn High-Speed Endpoints -----------------
+    async def relay():
+        async with httpx.AsyncClient(timeout=httpx.Timeout(180.0, connect=15.0), follow_redirects=True) as client:
+            async with client.stream("GET", info["stream_url"], headers=info.get("http_headers", {})) as resp:
+                resp.raise_for_status()
+                async for chunk in resp.aiter_bytes(131072):
+                    yield chunk
 
-@app.get("/saavn/search")
-def search_jiosaavn(
-    query: str = Query(..., description="Song name or artist"),
-    limit: int = Query(5, ge=1, le=10),
+    return StreamingResponse(relay(), media_type="video/mp4", headers={"Content-Disposition": f'attachment; filename="{video_id}.mp4"'})
+
+@app.get("/prefetch")
+async def prefetch(
+    url: str = Query(..., description="YouTube URL or Video ID"),
     token_data: dict = Depends(verify_token)
 ):
-    """Fast JioSaavn song search."""
-    results = saavn.search_saavn(query, limit=limit)
-    return {
-        "status": True,
-        "source": "jiosaavn",
-        "query": query,
-        "count": len(results),
-        "results": results
-    }
+    """Call when a song is queued; downloads in the background."""
+    video_id = require_video_id(url)
+    cached = os.path.isfile(youtube.cache_path(video_id))
+    if not cached:
+        youtube.start(video_id, tg_bot, cache_new_audio)
+    return {"status": True, "video_id": video_id, "cached": cached}
 
-@app.get("/saavn/stream")
-def get_jiosaavn_stream(
-    query: str = Query(..., description="Song name or JioSaavn Song ID"),
-    token_data: dict = Depends(verify_token)
-):
-    """Extracts direct 320kbps CDN stream URL from JioSaavn."""
-    track = saavn.get_saavn_stream(query)
-    if not track:
-        raise HTTPException(
-            status_code=404,
-            detail={"status": False, "message": f"Could not find track on JioSaavn for: '{query}'"}
-        )
-    return {
-        "status": True,
-        "source": "jiosaavn",
-        "data": track
-    }
+@app.get("/autoplay")
+async def autoplay(request: Request, token_data: dict = Depends(verify_token)):
+    """Passes query params through to ShrutiBots /autoplay."""
+    params = {k: v for k, v in request.query_params.items() if k != "api_key"}
+    params["api_key"] = config.SHRUTI_API_KEY
+    try:
+        async with httpx.AsyncClient(timeout=youtube.TIMEOUT) as client:
+            resp = await client.get(f"{config.SHRUTI_API_URL}/autoplay", params=params)
+        print(f"[AUTOPLAY] HTTP {resp.status_code} body: {resp.text[:500]}")
+        resp.raise_for_status()
+        return resp.json()
+    except (httpx.HTTPError, ValueError) as e:
+        print(f"[AUTOPLAY] failed: {type(e).__name__}")
+        raise HTTPException(status_code=502, detail={"status": False, "message": "Autoplay unavailable"})
 
 # ----------------- Telegram Cache Inspection Endpoint -----------------
 
@@ -348,34 +231,38 @@ def check_cache(
     }
 
 @app.get("/stream")
-def get_audio_stream(
-    query: str = Query(..., description="Song name or direct YouTube/Audio URL"),
+async def get_audio_stream(
+    request: Request,
+    query: str = Query(..., description="Song name or YouTube URL/ID"),
     token_data: dict = Depends(verify_token)
 ):
-    """Fetches high-quality direct audio stream URL with JioSaavn fallback."""
-    # If query is text (not a URL), try JioSaavn first for instant response
-    if not query.startswith("http") and not query.startswith("www"):
-        saavn_track = saavn.get_saavn_stream(query)
-        if saavn_track and saavn_track.get("stream_url"):
-            return {
-                "status": True,
-                "requested_by": token_data.get("username") or token_data.get("user_id"),
-                "source": "jiosaavn_320kbps",
-                "data": saavn_track
-            }
-            
-    stream_info = extractor.extract_stream(query)
-    if not stream_info:
-        raise HTTPException(
-            status_code=404,
-            detail={"status": False, "message": f"Could not find or extract stream for query: '{query}'"}
-        )
-    
+    """Resolves a song, starts prefetching it and returns its playable URL."""
+    video_id = youtube.extract_video_id(query) if query.startswith("http") else None
+    if query.startswith(("http", "www")) and not (video_id := youtube.extract_video_id(query)):
+        raise HTTPException(status_code=400, detail={"status": False, "message": "Only YouTube links are supported."})
+    track = extractor.get_cached(f"meta:{video_id or query}")
+    if not track:
+        results = await asyncio.to_thread(extractor.search_tracks, f"https://www.youtube.com/watch?v={video_id}" if video_id else query, 1)
+        if results:
+            track = results[0]
+        elif video_id:
+            track = {"id": video_id, "title": "", "duration": 0}
+        else:
+            raise HTTPException(status_code=404, detail={"status": False, "message": f"No result for '{query}'"})
+        extractor.set_cached(f"meta:{query}", track, ttl=86400)
+        extractor.set_cached(f"meta:{track['id']}", track, ttl=86400)
+
+    if not os.path.isfile(youtube.cache_path(track["id"])):
+        youtube.start(track["id"], tg_bot, cache_new_audio)
+
+    key = request.query_params.get("api_key") or request.headers.get("x-api-key")
+    scheme = request.headers.get("x-forwarded-proto", request.url.scheme)
+    link = request.url.replace(scheme=scheme, path="/download", query=urlencode({"url": track["id"], "api_key": key}))
     return {
         "status": True,
         "requested_by": token_data.get("username") or token_data.get("user_id"),
         "source": "youtube",
-        "data": stream_info
+        "data": {**track, "stream_url": str(link)}
     }
 
 @app.get("/search")

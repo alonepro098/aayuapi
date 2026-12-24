@@ -312,8 +312,8 @@ def docs_flow(chat_id: int):
         f"<code>GET /download?url={{video_id}}&amp;type=audio&amp;api_key={{key}}</code>\n\n"
         f"• <b>sᴇᴀʀᴄʜ (ʏᴛ-ᴅʟᴘ ᴀɴᴅʀᴏɪᴅ):</b>\n"
         f"<code>GET /search?query={{song_name}}&amp;limit=1&amp;api_key={{key}}</code>\n\n"
-        f"• <b>ᴊɪᴏsᴀᴀᴠɴ 𝟹𝟸𝟶ᴋʙᴘs:</b>\n"
-        f"<code>GET /saavn/stream?query={{song}}&amp;api_key={{key}}</code>\n\n"
+        f"• <b>ᴘʀᴇғᴇᴛᴄʜ (ᴏɴ ǫᴜᴇᴜᴇ):</b>\n"
+        f"<code>GET /prefetch?url={{video_id}}&amp;api_key={{key}}</code>\n\n"
         f"<blockquote>💡 <i>ғᴏʀ ᴀɴʏ ʜᴇʟᴘ, ᴊᴏɪɴ ᴏᴜʀ sᴜᴘᴘᴏʀᴛ ɢʀᴏᴜᴘ!</i></blockquote>"
     )
     keyboard = types.InlineKeyboardMarkup(row_width=2)

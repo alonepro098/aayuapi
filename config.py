@@ -23,3 +23,10 @@ API_HOST = "0.0.0.0"
 API_PORT = int(os.getenv("PORT", 8080))
 API_TITLE = "AayuBots Streaming Engine"
 API_VERSION = "2.1.0"
+
+# YouTube sources
+SHRUTI_API_URL = os.getenv("SHRUTI_API_URL", "https://api.shrutibots.in").rstrip("/")
+SHRUTI_API_KEY = os.getenv("SHRUTI_API_KEY") or "ShrutiBotsjKntdKDX4TsyoIphy1Pp"
+YTDLP_COOKIES_FILE = os.getenv("YTDLP_COOKIES_FILE", "")
+CACHE_DIR = os.getenv("CACHE_DIR", "temp_cache")
+CACHE_MAX_MB = int(os.getenv("CACHE_MAX_MB", 500))
