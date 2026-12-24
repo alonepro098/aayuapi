@@ -142,11 +142,17 @@ def cache_new_audio(path: str, video_id: str, source: str):
     meta = extractor.get_cached(f"meta:{video_id}") or {}
     upload_and_cache_telegram(path, video_id, meta.get("title") or video_id, int(meta.get("duration") or 0), source)
 
-def require_video_id(value: str) -> str:
+async def require_video_id(value: str) -> str:
+    """Accepts a YouTube URL, video ID or song name."""
     video_id = youtube.extract_video_id(value)
-    if not video_id:
-        raise HTTPException(status_code=400, detail={"status": False, "message": "Provide a YouTube URL or 11-character video ID."})
-    return video_id
+    if video_id:
+        return video_id
+    if not value.strip() or value.startswith(("http", "www")):
+        raise HTTPException(status_code=400, detail={"status": False, "message": "Provide a YouTube link, video ID or song name."})
+    track = await asyncio.to_thread(extractor.resolve_track, value)
+    if not track:
+        raise HTTPException(status_code=404, detail={"status": False, "message": f"No result for '{value}'"})
+    return track["id"]
 
 @app.get("/download")
 async def download_media(
@@ -155,7 +161,7 @@ async def download_media(
     token_data: dict = Depends(verify_token)
 ):
     """Serves audio from the local cache, fetching it first if needed."""
-    video_id = require_video_id(url)
+    video_id = await require_video_id(url)
 
     if type.lower() != "video":
         try:
@@ -185,7 +191,7 @@ async def prefetch(
     token_data: dict = Depends(verify_token)
 ):
     """Call when a song is queued; downloads in the background."""
-    video_id = require_video_id(url)
+    video_id = await require_video_id(url)
     cached = os.path.isfile(youtube.cache_path(video_id))
     if not cached:
         youtube.start(video_id, tg_bot, cache_new_audio)
@@ -240,17 +246,12 @@ async def get_audio_stream(
     video_id = youtube.extract_video_id(query) if query.startswith("http") else None
     if query.startswith(("http", "www")) and not (video_id := youtube.extract_video_id(query)):
         raise HTTPException(status_code=400, detail={"status": False, "message": "Only YouTube links are supported."})
-    track = extractor.get_cached(f"meta:{video_id or query}")
+    lookup = f"https://www.youtube.com/watch?v={video_id}" if video_id else query
+    track = await asyncio.to_thread(extractor.resolve_track, lookup)
+    if not track and video_id:
+        track = {"id": video_id, "title": "", "duration": 0}
     if not track:
-        results = await asyncio.to_thread(extractor.search_tracks, f"https://www.youtube.com/watch?v={video_id}" if video_id else query, 1)
-        if results:
-            track = results[0]
-        elif video_id:
-            track = {"id": video_id, "title": "", "duration": 0}
-        else:
-            raise HTTPException(status_code=404, detail={"status": False, "message": f"No result for '{query}'"})
-        extractor.set_cached(f"meta:{query}", track, ttl=86400)
-        extractor.set_cached(f"meta:{track['id']}", track, ttl=86400)
+        raise HTTPException(status_code=404, detail={"status": False, "message": f"No result for '{query}'"})
 
     if not os.path.isfile(youtube.cache_path(track["id"])):
         youtube.start(track["id"], tg_bot, cache_new_audio)

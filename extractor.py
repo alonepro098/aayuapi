@@ -1,4 +1,6 @@
 BLOCKED_CHANNELS = ["ary digital", "hum tv", "geo news", "geo entertainment", "har pal geo", "green tv", "express tv"]
+import difflib
+import re
 import tempfile
 import time
 import yt_dlp
@@ -56,44 +58,80 @@ VIDEO_EXTRACT_OPTS = {
     "no_check_certificates": True,
 }
 
+FILLER_WORDS = {"by", "song", "songs", "the", "a", "full", "ost", "soundtrack", "official", "audio", "video", "music", "lyrics"}
+UNWANTED_WORDS = {"remix", "cover", "slowed", "reverb", "lofi", "karaoke", "instrumental", "live", "jukebox", "teaser", "promo", "shorts", "reaction", "mashup", "status", "ringtone", "8d"}
+
+def normalize_query(query: str) -> str:
+    return " ".join(query.lower().split())
+
+def _words(text: str) -> List[str]:
+    return re.findall(r"\w+", (text or "").lower().replace("lo-fi", "lofi"), re.UNICODE) if text and text.isascii() else (text or "").lower().split()
+
+def _score(query: str, item: Dict[str, Any], position: int) -> float:
+    title, channel = item.get("title") or "", item.get("channel") or item.get("uploader") or ""
+    asked, found = set(_words(query)), _words(f"{title} {channel}")
+    keywords = asked - FILLER_WORDS or asked
+    # Fuzzy per word, so "azim" still matches "Asim"
+    matched = sum(1 for k in keywords if difflib.get_close_matches(k, found, n=1, cutoff=0.75))
+    score = 10 * matched / max(len(keywords), 1) - 0.2 * position
+    if channel.lower().endswith("- topic") or re.search(r"official|\baudio\b", f"{title} {channel}", re.I):
+        score += 1.5
+    score -= 4 * len((set(found) & UNWANTED_WORDS) - asked)
+    duration = item.get("duration") or 0
+    if duration and not 60 <= duration <= 900:
+        score -= 3
+    return score
+
+def _is_blocked(item: Dict[str, Any]) -> bool:
+    channel = (item.get("channel") or item.get("uploader") or "").lower()
+    return any(name in channel for name in BLOCKED_CHANNELS)
+
 def search_tracks(query: str, limit: int = 5) -> List[Dict[str, Any]]:
-    """Fast search for songs on YouTube, returning only valid playable tracks."""
+    """Searches YouTube and returns results ordered by closeness to the query."""
+    is_url = query.startswith("http")
+    query = query.strip() if is_url else normalize_query(query)
     cache_key = f"search:{query}:{limit}"
     cached = get_cached(cache_key)
     if cached:
         return cached
 
-    search_query = f"ytsearch{limit + 3}:{query}" if not query.startswith("http") else query
-    results = []
-
     try:
         with yt_dlp.YoutubeDL(FAST_SEARCH_OPTS) as ydl:
-            data = ydl.extract_info(search_query, download=False)
-            entries = data.get("entries", [data]) if "entries" in data else [data]
-            
-            for item in entries:
-                if not item:
-                    continue
-                video_id = item.get("id")
-                if not video_id:
-                    continue
-                results.append({
-                    "id": video_id,
-                    "title": item.get("title", ""),
-                    "duration": item.get("duration", 0),
-                    "duration_formatted": format_duration(item.get("duration")),
-                    "uploader": item.get("uploader") or item.get("channel"),
-                    "url": f"https://www.youtube.com/watch?v={video_id}",
-                    "thumbnail": f"https://i.ytimg.com/vi/{video_id}/hqdefault.jpg"
-                })
-                if len(results) >= limit:
-                    break
-        
+            data = ydl.extract_info(query if is_url else f"ytsearch{max(limit, 10)}:{query}", download=False)
+        entries = [e for e in (data["entries"] if "entries" in data else [data]) if e and e.get("id")]
+        if not is_url:
+            entries = [e for e in entries if not _is_blocked(e)] or entries
+            ranked = sorted(enumerate(entries), key=lambda pair: _score(query, pair[1], pair[0]), reverse=True)
+            entries = [e for _, e in ranked]
+
+        results = [{
+            "id": e["id"],
+            "title": e.get("title", ""),
+            "duration": e.get("duration", 0),
+            "duration_formatted": format_duration(int(e.get("duration") or 0)),
+            "uploader": e.get("uploader") or e.get("channel"),
+            "url": f"https://www.youtube.com/watch?v={e['id']}",
+            "thumbnail": f"https://i.ytimg.com/vi/{e['id']}/hqdefault.jpg"
+        } for e in entries[:limit]]
+
         set_cached(cache_key, results, ttl=1800)
         return results
     except Exception as e:
         print(f"Error in search_tracks: {e}")
         return []
+
+def resolve_track(query: str) -> Optional[Dict[str, Any]]:
+    """Best match for a song name, cached against the query for 24h."""
+    key = f"meta:{normalize_query(query)}"
+    track = get_cached(key)
+    if not track:
+        results = search_tracks(query, 1)
+        if not results:
+            return None
+        track = results[0]
+        set_cached(key, track, ttl=86400)
+        set_cached(f"meta:{track['id']}", track, ttl=86400)
+    return track
 
 def extract_stream(query_or_url: str, media_type: str = "audio") -> Optional[Dict[str, Any]]:
     """Extracts direct audio or video stream URL with automatic geo-bypass fallback."""
