@@ -22,7 +22,7 @@ RATE_LIMIT_PER_MINUTE = int(os.getenv("RATE_LIMIT_PER_MINUTE", 40))
 API_HOST = "0.0.0.0"
 API_PORT = int(os.getenv("PORT", 8080))
 API_TITLE = "AayuBots Streaming Engine"
-API_VERSION = "2.1.0"
+API_VERSION = "3.0.0"
 
 # YouTube sources
 SHRUTI_API_URL = os.getenv("SHRUTI_API_URL", "https://api.shrutibots.in").rstrip("/")

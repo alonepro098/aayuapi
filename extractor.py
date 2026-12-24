@@ -1,6 +1,5 @@
 BLOCKED_CHANNELS = ["ary digital", "hum tv", "geo news", "geo entertainment", "har pal geo", "green tv", "express tv"]
 import difflib
-import math
 import re
 import tempfile
 import time
@@ -59,10 +58,9 @@ VIDEO_EXTRACT_OPTS = {
     "no_check_certificates": True,
 }
 
-FILLER_WORDS = {"song", "songs", "by", "soundtrack", "ost", "original", "audio", "video", "official", "full", "music", "the", "a"}
-BAD_TERMS = ["slowed", "reverb", "remix", "cover", "karaoke", "8d", "nightcore", "sped up", "lofi", "lyrics", "lyrical", "full movie",
-             "shorts", "episode", "teaser", "trailer", "promo", "jukebox", "reaction", "status", "mashup"]
-MIN_COVERAGE = 0.6  # share of query keywords a result must contain
+FILLER_WORDS = {"song", "songs", "ost", "soundtrack", "sound", "track", "original", "by", "official", "audio", "video", "full", "music", "the"}
+BAD_TERMS = ["slowed", "reverb", "remix", "cover", "karaoke", "8d", "nightcore", "sped up", "lofi", "lyrics", "lyrical", "shorts",
+             "full movie", "episode", "teaser", "trailer", "promo", "jukebox", "reaction", "status", "mashup"]
 
 def normalize_query(query: str) -> str:
     return " ".join(query.lower().split())
@@ -72,38 +70,33 @@ def _words(text: str) -> List[str]:
     return [w for w in re.split(r"[\s|:;\-_()\[\]{}.,!?'\"&/#]+", text) if w]
 
 def _score(query: str, item: Dict[str, Any]):
-    """Returns (score, keyword_coverage)."""
-    title, channel = item.get("title") or "", item.get("channel") or item.get("uploader") or ""
+    """Returns (score, matched_token_count, penalized)."""
+    title = _words(item.get("title"))
+    channel_name = item.get("channel") or item.get("uploader") or ""
+    channel = _words(channel_name)
     asked = _words(query)
-    keywords = [w for w in asked if w not in FILLER_WORDS] or asked
-    found = _words(f"{title} {channel}")
+    tokens = [w for w in asked if w not in FILLER_WORDS] or asked
+    found = title + channel
 
-    def hit(word):
-        if word in found:
-            return 1.0
-        # Spelling variants ("azim" / "Asim"); too risky for very short words
-        return 0.8 if len(word) >= 4 and difflib.get_close_matches(word, found, n=1, cutoff=0.75) else 0.0
+    def has(word, words):
+        # Fuzzy only for longer words, so "azim" still matches "Asim"
+        return word in words or (len(word) >= 4 and bool(difflib.get_close_matches(word, words, n=1, cutoff=0.75)))
 
-    coverage = sum(map(hit, keywords)) / max(len(keywords), 1)
-    score = 12 * coverage
-
-    name = " ".join(w for w in _words(query.split(" by ")[0]) if w not in FILLER_WORDS)
-    if name and f" {name} " in f" {' '.join(_words(title))} ":
-        score += 4
-    padded_title, padded_query = f" {' '.join(_words(title))} ", f" {' '.join(asked)} "
-    score -= 6 * sum(f" {t} " in padded_title and f" {t} " not in padded_query for t in BAD_TERMS)
-    if channel.lower().endswith("- topic") or {"official", "ost"} & set(found):
-        score += 2
-    if {"ost", "soundtrack"} & set(asked) and {"ost", "soundtrack"} & set(_words(title)):
+    matches = sum(has(w, found) for w in tokens)
+    score = 10 * matches
+    if channel_name.lower().endswith("- topic"):
+        score += 5
+    if any(has(w, channel) for w in tokens):
         score += 3
-
-    duration = item.get("duration") or 0
-    if 90 <= duration <= 480:
+    if {"official", "ost"} & set(found):
         score += 2
-    elif duration and (duration < 45 or duration > 900) and not {"full", "jukebox", "movie"} & set(asked):
-        score -= 8
-    score += 0.7 * math.log10((item.get("view_count") or 0) + 1)
-    return score, coverage
+
+    padded_title, padded_query = f" {' '.join(title)} ", f" {' '.join(asked)} "
+    penalties = sum(f" {t} " in padded_title and f" {t} " not in padded_query for t in BAD_TERMS)
+    duration = item.get("duration") or 0
+    if duration and (duration < 45 or duration > 600) and not {"full", "jukebox", "movie"} & set(asked):
+        penalties += 1
+    return score - 20 * penalties, matches, penalties > 0
 
 def _flat_search(target: str) -> List[Dict[str, Any]]:
     with yt_dlp.YoutubeDL(FAST_SEARCH_OPTS) as ydl:
@@ -121,7 +114,7 @@ def _ranked_search(query: str) -> List[Dict[str, Any]]:
         return cached
 
     entries = []
-    for target in ([query] if is_url else [f"ytsearch8:{query}", f"ytsearch1:{query}"]):
+    for target in ([query] if is_url else [f"ytsearch10:{query}", f"ytsearch1:{query}"]):
         try:
             entries = _flat_search(target)
         except Exception as e:
@@ -129,8 +122,12 @@ def _ranked_search(query: str) -> List[Dict[str, Any]]:
         if entries:
             break
 
-    scored = [((0, 1) if is_url else _score(query, e), e) for e in entries]
-    scored.sort(key=lambda pair: pair[0][0], reverse=True)
+    scored = [((0, 1, False) if is_url else _score(query, e), e) for e in entries]
+    # Views only break ties
+    scored.sort(key=lambda pair: (pair[0][0], pair[1].get("view_count") or 0), reverse=True)
+    for (score, _, _), e in scored[:5]:
+        print(f"[SEARCH] '{query}' candidate id={e['id']} score={score} duration={e.get('duration')} "
+              f"channel={e.get('channel') or e.get('uploader')!r} title={e.get('title')!r}")
     results = [{
         "id": e["id"],
         "title": e.get("title", ""),
@@ -139,11 +136,10 @@ def _ranked_search(query: str) -> List[Dict[str, Any]]:
         "uploader": e.get("uploader") or e.get("channel"),
         "url": f"https://www.youtube.com/watch?v={e['id']}",
         "thumbnail": f"https://i.ytimg.com/vi/{e['id']}/hqdefault.jpg",
-        "matched": coverage >= MIN_COVERAGE
-    } for (_, coverage), e in scored]
+        "matched": matches > 0 and not penalized
+    } for (_, matches, penalized), e in scored]
 
     if results:
-        print(f"[SEARCH] '{query}' -> {results[0]['id']} {results[0]['title']} (matched={results[0]['matched']})")
         set_cached(cache_key, results, ttl=1800)
     return results
 
@@ -156,11 +152,13 @@ def resolve_track(query: str):
     key = f"meta:{normalize_query(query)}"
     track = get_cached(key)
     if track:
+        print(f"[SEARCH] '{query}' cached -> {track['id']} {track['title']!r}")
         return track, []
     results = _ranked_search(query)
     track = next((r for r in results if r["matched"]), None)
     if not track:
         return None, results[:3]
+    print(f"[SEARCH] '{query}' picked {track['id']} {track['title']!r}")
     set_cached(key, track, ttl=86400)
     set_cached(f"meta:{track['id']}", track, ttl=86400)
     return track, []

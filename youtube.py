@@ -62,9 +62,11 @@ def cookie_opts(workdir: str) -> dict:
     return {"cookiefile": target}
 
 
-async def _save(resp: httpx.Response, dest: str):
+async def _save(resp: httpx.Response, dest: str, log: str = ""):
     with open(dest, "wb") as f:
         async for chunk in resp.aiter_bytes(131072):
+            if log and f.tell() == 0:
+                print(f"{log} body: {chunk[:200]!r}")
             f.write(chunk)
     size = os.path.getsize(dest)
     if size < MIN_BYTES:
@@ -85,16 +87,17 @@ def _find_link(data):
 async def _from_shruti(video_id: str, dest: str):
     endpoint = f"{config.SHRUTI_API_URL}/download"
     params = {"url": video_id, "type": "audio", "api_key": config.SHRUTI_API_KEY}
+    print(f"[SHRUTI] GET {endpoint}?url={video_id}&type=audio&api_key=***")
     async with httpx.AsyncClient(timeout=TIMEOUT, follow_redirects=True) as client:
         async with client.stream("GET", endpoint, params=params) as resp:
             ctype = resp.headers.get("content-type", "").lower()
             print(f"[SHRUTI] {video_id} HTTP {resp.status_code} {ctype}")
             textual = "json" in ctype or ctype.startswith("text/")
             if resp.status_code == 200 and not textual:
-                await _save(resp, dest)
+                await _save(resp, dest, f"[SHRUTI] {video_id}")
                 return
             body = (await resp.aread()).decode("utf-8", "replace")
-            print(f"[SHRUTI] {video_id} body: {body[:500]}")
+            print(f"[SHRUTI] {video_id} body: {body[:200]}")
             if resp.status_code != 200:
                 raise ValueError(f"HTTP {resp.status_code}")
 
@@ -134,7 +137,7 @@ def _from_ytdlp(video_id: str, dest: str):
 
 async def _from_telegram(video_id: str, dest: str, bot):
     cached = await asyncio.to_thread(database.get_cached_telegram_audio, video_id)
-    # Entries without "source" predate this change and may hold JioSaavn audio
+    # Entries without "source" are from the old pipeline and are not trusted
     if not cached or not cached.get("file_id") or not cached.get("source"):
         raise LookupError("not in Telegram cache")
     info = await asyncio.to_thread(bot.get_file, cached["file_id"])
@@ -205,5 +208,6 @@ async def get_audio(video_id: str, bot, on_new):
     path = cache_path(video_id)
     if os.path.isfile(path):
         os.utime(path)
+        print(f"[CACHE] {video_id} served from disk, no ShrutiBots request")
         return path, True
     return await asyncio.shield(start(video_id, bot, on_new)), False
