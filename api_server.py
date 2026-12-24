@@ -142,6 +142,9 @@ def cache_new_audio(path: str, video_id: str, source: str):
     meta = extractor.get_cached(f"meta:{video_id}") or {}
     upload_and_cache_telegram(path, video_id, meta.get("title") or video_id, int(meta.get("duration") or 0), source)
 
+def no_match(query: str, choices: list) -> HTTPException:
+    return HTTPException(status_code=404, detail={"status": False, "message": f"No confident match for '{query}'. Send the song and artist name, or pick a choice.", "choices": choices})
+
 async def require_video_id(value: str) -> str:
     """Accepts a YouTube URL, video ID or song name."""
     video_id = youtube.extract_video_id(value)
@@ -149,9 +152,9 @@ async def require_video_id(value: str) -> str:
         return video_id
     if not value.strip() or value.startswith(("http", "www")):
         raise HTTPException(status_code=400, detail={"status": False, "message": "Provide a YouTube link, video ID or song name."})
-    track = await asyncio.to_thread(extractor.resolve_track, value)
+    track, choices = await asyncio.to_thread(extractor.resolve_track, value)
     if not track:
-        raise HTTPException(status_code=404, detail={"status": False, "message": f"No result for '{value}'"})
+        raise no_match(value, choices)
     return track["id"]
 
 @app.get("/download")
@@ -247,11 +250,11 @@ async def get_audio_stream(
     if query.startswith(("http", "www")) and not (video_id := youtube.extract_video_id(query)):
         raise HTTPException(status_code=400, detail={"status": False, "message": "Only YouTube links are supported."})
     lookup = f"https://www.youtube.com/watch?v={video_id}" if video_id else query
-    track = await asyncio.to_thread(extractor.resolve_track, lookup)
+    track, choices = await asyncio.to_thread(extractor.resolve_track, lookup)
     if not track and video_id:
         track = {"id": video_id, "title": "", "duration": 0}
     if not track:
-        raise HTTPException(status_code=404, detail={"status": False, "message": f"No result for '{query}'"})
+        raise no_match(query, choices)
 
     if not os.path.isfile(youtube.cache_path(track["id"])):
         youtube.start(track["id"], tg_bot, cache_new_audio)
@@ -278,7 +281,8 @@ def search_songs(
         "status": True,
         "query": query,
         "count": len(results),
-        "results": results
+        "results": results,
+        "choices": [] if results else extractor.resolve_track(query)[1]
     }
 
 @app.get("/validate")
